@@ -1,0 +1,45 @@
+package dev.homebase.client;
+
+import dev.homebase.common.Protocol;
+import dev.homebase.common.net.Payloads;
+import net.fabricmc.api.ClientModInitializer;
+import dev.homebase.client.gui.HomebaseScreen;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
+import org.lwjgl.glfw.GLFW;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class HomebaseClient implements ClientModInitializer {
+    public static final Logger LOG = LoggerFactory.getLogger("homebase-client");
+    /** Latest server state; the GUI (stage 4) renders from this. */
+    public static volatile boolean authorized;
+    public static volatile String configJson = "{}";
+
+    @Override
+    public void onInitializeClient() {
+        Payloads.register();
+        // Category constant changed in 1.21.9+; verify against your mappings if this line fails.
+        KeyBinding open = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.homebase.open", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, KeyBinding.Category.MISC));
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            while (open.wasPressed()) if (mc.currentScreen == null && mc.player != null) mc.setScreen(new HomebaseScreen());
+        });
+        ClientPlayNetworking.registerGlobalReceiver(Payloads.HandshakeS2C.ID, (p, ctx) -> {
+            authorized = p.authorized();
+            LOG.info("Admin handshake: authorized={} ({})", p.authorized(), p.message());
+        });
+        ClientPlayNetworking.registerGlobalReceiver(Payloads.ConfigSnapshotS2C.ID, (p, ctx) -> configJson = p.json());
+        ClientPlayConnectionEvents.JOIN.register((h, s, c) -> {
+            authorized = false;
+            // Vanilla servers don't have the channel; only send when the server advertises it.
+            if (ClientPlayNetworking.canSend(Payloads.HandshakeC2S.ID))
+                ClientPlayNetworking.send(new Payloads.HandshakeC2S(Protocol.VERSION));
+        });
+        ClientPlayConnectionEvents.DISCONNECT.register((h, c) -> { authorized = false; configJson = "{}"; });
+    }
+}
