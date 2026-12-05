@@ -35,7 +35,7 @@ public final class OrbitalEvents {
                 double len = d.length();
                 if (len < 1.0) { hook.discard(); return ActionResult.SUCCESS; }
                 sp.setVelocity(d.normalize().multiply(Math.min(2.4, 0.7 + len * 0.09)).add(0, 0.25, 0));
-                sp.velocityModified = true;
+                sp.knockedBack = true;
                 sp.fallDistance = 0;
                 sp.networkHandler.sendPacket(new EntityVelocityUpdateS2CPacket(sp));
                 sw.playSound(null, sp.getBlockPos(), SoundEvents.ENTITY_FISHING_BOBBER_RETRIEVE, SoundCategory.PLAYERS, 1f, 1.2f);
