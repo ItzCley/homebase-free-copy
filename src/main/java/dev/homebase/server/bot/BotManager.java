@@ -29,7 +29,7 @@ public final class BotManager {
     }
 
     private static void run(MinecraftServer s, String cmd) {
-        s.getCommandManager().executeWithPrefix(s.getCommandSource(), cmd);
+    s.getCommandManager().parseAndExecute(s.getCommandSource(), cmd);
     }
 
     /** Spawns [count] bots at the given player's position. ~30% get netherite, the rest diamond. */
