@@ -1,0 +1,35 @@
+# Homebase Recreation (Fabric 1.21.11)
+
+One mod, one jar. Works in singleplayer, on a LAN world and on a dedicated server.
+- Singleplayer / LAN: you are the owner automatically. Press **Right Shift** for the GUI.
+- Dedicated server: run `homebase owner add <name>` in the server console. Other players need nothing.
+
+## Commands (owner or console)
+| Command | Effect |
+|---|---|
+| `/homebase give <nuke\|stab\|wither\|grapple\|all> [player]` | Gives the custom fishing rod(s) |
+| `/homebase strike <nuke\|stab\|wither> [x y z]` | Instant strike at you or at coordinates |
+| `/homebase give <ward_sword\|phantom_daggers\|wild_sword\|beam_bow\|heart\|null_horn>` | Strength SMP / Null Horn items (`give all` gives everything) |
+| `/homebase strength set <player> <0-5>` | Set a player's Strength level |
+| `/homebase tp farlands` | Teleport to the original Far Lands coordinates (x=12,550,821) |
+| `/homebase bot spawn <count>` | Spawns fighter bots (needs the **Carpet** mod from Modrinth on the server) |
+| `/homebase bot clear` | Removes all bots |
+| `/homebase owner add\|remove <player>` | Console only |
+
+## Rods (Unstable SMP style)
+Click once to cast, click again to reel in. Strike rods break and the strike lands ~0.5s later at the hook.
+Nuke = 10 layers of TNT in a disc. Stab = TNT column down to bedrock. Wither = wither skulls rain down.
+Grappling hook = reel in to be pulled to where the hook landed. Rods work while "Unstable SMP" is on in the GUI (default on).
+
+Build: `gradle build` (Java 21, Gradle 9.2+). Jar: `build/libs/homebase-*.jar` (not `-sources`).
+Checklist: docs/FEATURES.md. Config: `config/homebase/config.json`.
+
+## Strength SMP (toggle "Strength SMP" in the GUI)
+Start +1, range +0..+5, each level = +1 attack damage. Killed by a player: -1. Kill a player: +1.
+Ward Sword (hang in air, charge 3s, then a sonic beam), Raycast Bow, Phantom Daggers (3 beams), Wild Sword (Speed IX), Heart (+1 permanent heart, max 10).
+Ward Sword numbers are editable in the GUI (cooldown, damage, air time, blocks up, beam length, fire).
+
+## Mods to install alongside (Modrinth, server side)
+- **Carpet**: required for `/homebase bot`.
+- **Unstable Generation** (Far Lands, Underworld, Great Sea, Mist) or a "Farlands" mod for 1.21.11: world generation is
+  not reimplemented here; these mods already do it accurately.
