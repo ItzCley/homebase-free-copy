@@ -74,15 +74,15 @@ public class HomebaseServer implements ModInitializer {
             root.then(CommandManager.literal("owner").requires(src -> src.getEntity() == null)
                 .then(CommandManager.literal("add").then(CommandManager.argument("player", StringArgumentType.word()).executes(c -> {
                     ServerPlayerEntity t = c.getSource().getServer().getPlayerManager().getPlayer(StringArgumentType.getString(c, "player"));
-                    if (t == null) { c.getSource().sendError(Text.literal("Player must be online")); return 0; }
+                    if (t == null) { c.getSource().sendFeedback(() -> BotManager.msg("Player must be online."), false); return 0; }
                     boolean added = CONFIG.addOwner(t.getUuid());
-                    c.getSource().sendFeedback(() -> Text.literal(added ? "Owner added" : "Already an owner"), true);
+                    c.getSource().sendFeedback(() -> BotManager.msg(added ? "Owner added." : "Already an owner."), true);
                     return 1; })))
                 .then(CommandManager.literal("remove").then(CommandManager.argument("player", StringArgumentType.word()).executes(c -> {
                     ServerPlayerEntity t = c.getSource().getServer().getPlayerManager().getPlayer(StringArgumentType.getString(c, "player"));
-                    if (t == null) { c.getSource().sendError(Text.literal("Player must be online")); return 0; }
+                    if (t == null) { c.getSource().sendFeedback(() -> BotManager.msg("Player must be online."), false); return 0; }
                     boolean removed = CONFIG.removeOwner(t.getUuid());
-                    c.getSource().sendFeedback(() -> Text.literal(removed ? "Owner removed" : "Not an owner"), true);
+                    c.getSource().sendFeedback(() -> BotManager.msg(removed ? "Owner removed." : "Not an owner."), true);
                     return 1; }))));
 
             // /homebase give <item|all> [player]
@@ -145,7 +145,7 @@ public class HomebaseServer implements ModInitializer {
 
     private static int strikeAt(ServerCommandSource src, RodType t, Vec3d pos) {
         StrikeManager.schedule(src.getWorld(), pos, t, StrikeManager.DELAY_TICKS);
-        src.sendFeedback(() -> Text.literal("Orbital " + t.id + " strike incoming"), true);
+        src.sendFeedback(() -> BotManager.msg("Orbital " + t.id + " strike incoming."), true);
         return 1;
     }
 }

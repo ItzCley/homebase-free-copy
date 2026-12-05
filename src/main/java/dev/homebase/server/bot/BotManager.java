@@ -13,7 +13,6 @@ import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
@@ -63,9 +62,9 @@ public final class BotManager {
 
     public static Text msg(String body) {
         return Text.empty()
-            .append(Text.literal("✦ Homebase ").formatted(Formatting.GOLD, Formatting.BOLD))
-            .append(Text.literal("» ").formatted(Formatting.DARK_GRAY))
-            .append(Text.literal(body).formatted(Formatting.AQUA));
+            .append(Text.literal("✦ Homebase ").styled(st -> st.withColor(0xFFD2A0).withBold(true)))
+            .append(Text.literal("» ").styled(st -> st.withColor(0xAAAAAA)))
+            .append(Text.literal(body).styled(st -> st.withColor(0x55E6C8)));
     }
 
     private static void say(ServerCommandSource src, String body) { src.sendFeedback(() -> msg(body), false); }
@@ -238,7 +237,7 @@ public final class BotManager {
                 b.joined = true;
                 equip(s, b);
                 ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
-                if (owner != null) owner.sendMessage(msg(b.name + " (" + b.type.id() + ") is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
+                if (owner != null) owner.sendMessage(msg(b.name + " (" + b.type.id() + ", normal) is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
                 continue;
             }
             if (b.life > 0 && --b.life == 0) { act(s, b, "kill"); removeWater(b); it.remove(); continue; }
