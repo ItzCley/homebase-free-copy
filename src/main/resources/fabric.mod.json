@@ -5,6 +5,7 @@
   "name": "Homebase Recreation",
   "description": "Server-side mechanics with an owner-only GUI. Players do not need the mod on a dedicated server.",
   "environment": "*",
+  "jars": [{ "file": "META-INF/jars/carpet.jar" }],
   "entrypoints": {
     "main": ["dev.homebase.server.HomebaseServer"],
     "client": ["dev.homebase.client.HomebaseClient"]
