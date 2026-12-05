@@ -123,24 +123,8 @@ public class HomebaseServer implements ModInitializer {
             }
             root.then(strike);
 
-            // /homebase bot spawn <count> | clear
-            root.then(CommandManager.literal("bot")
-                .then(CommandManager.literal("spawn").then(CommandManager.argument("count", IntegerArgumentType.integer(1, 200)).executes(c -> {
-                    ServerCommandSource src = c.getSource();
-                    if (!BotManager.carpetPresent(src.getServer())) {
-                        src.sendError(Text.literal("Bots need the Carpet mod (Modrinth: 'Carpet') installed on this server."));
-                        return 0;
-                    }
-                    int n = IntegerArgumentType.getInteger(c, "count");
-                    BotManager.spawn(src.getServer(), src.getPlayerOrThrow(), n);
-                    src.sendFeedback(() -> Text.literal("Spawning " + n + " fighter bots"), true);
-                    return n; })))
-                .then(CommandManager.literal("clear").executes(c -> {
-                    int n = BotManager.clear(c.getSource().getServer());
-                    c.getSource().sendFeedback(() -> Text.literal("Removed " + n + " bots"), true);
-                    return n; })));
-
             dispatcher.register(root);
+            BotManager.registerCommands(dispatcher, HomebaseServer::ownerOrConsole);
         });
         LOG.info("Homebase loaded");
     }
@@ -154,7 +138,8 @@ public class HomebaseServer implements ModInitializer {
 
     private static int give(ServerCommandSource src, ServerPlayerEntity target, List<ItemStack> stacks) {
         for (ItemStack st : stacks) target.giveItemStack(st);
-        src.sendFeedback(() -> Text.literal("Gave " + stacks.size() + " item(s) to " + target.getNameForScoreboard()), true);
+        String what = stacks.size() == 1 ? "a " + stacks.get(0).getName().getString() : stacks.size() + " items";
+        src.sendFeedback(() -> BotManager.msg("Gave " + target.getNameForScoreboard() + " " + what + "."), true);
         return stacks.size();
     }
 

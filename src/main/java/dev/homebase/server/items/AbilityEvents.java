@@ -1,15 +1,13 @@
 package dev.homebase.server.items;
 
 import dev.homebase.server.HomebaseServer;
+import dev.homebase.server.bot.BotManager;
+import net.minecraft.util.math.Vec3d;
 import dev.homebase.server.strength.StrengthManager;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
-import net.minecraft.entity.EntityType;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.SpawnReason;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -25,7 +23,6 @@ public final class AbilityEvents {
 
     private static final class Ward { int tick; double x, z; Ward(double x, double z) { this.x = x; this.z = z; } }
     private static final Map<UUID, Ward> WARDS = new HashMap<>();
-    private static final Map<EndermanEntity, Integer> NULLS = new HashMap<>();
     private static final int CHARGE_TICKS = 60;
 
     private static double cfg(String key, double def) { return HomebaseServer.CONFIG.getSetting("strength_smp", key, def); }
@@ -68,7 +65,12 @@ public final class AbilityEvents {
                     stack.decrement(1);
                 }
                 case NULL_HORN -> {
-                    summonNull(sw, sp);
+                    if (!BotManager.carpetPresent(sw.getServer())) {
+                        sp.sendMessage(BotManager.msg("The Null needs the Carpet mod on this server."), false);
+                        return ActionResult.FAIL;
+                    }
+                    Vec3d front = new Vec3d(sp.getX(), sp.getY(), sp.getZ()).add(Vec3d.fromPolar(0, sp.getYaw()).multiply(3));
+                    BotManager.nullPortal(sw, front, sp.getNameForScoreboard());
                     sp.getItemCooldownManager().set(stack, 1200);
                 }
             }
@@ -76,35 +78,7 @@ public final class AbilityEvents {
         });
     }
 
-    private static void summonNull(ServerWorld w, ServerPlayerEntity owner) {
-        LivingEntity target = null; double best = 24 * 24;
-        for (ServerPlayerEntity p : w.getPlayers()) {
-            if (p == owner || p.isSpectator()) continue;
-            double d = p.squaredDistanceTo(owner);
-            if (d < best) { best = d; target = p; }
-        }
-        for (int i = 0; i < 6; i++) {
-            double a = i * Math.PI / 3;
-            double x = owner.getX() + Math.cos(a) * 3, z = owner.getZ() + Math.sin(a) * 3;
-            w.spawnParticles(ParticleTypes.REVERSE_PORTAL, x, owner.getY() + 1, z, 30, 0.3, 0.8, 0.3, 0.05);
-            EndermanEntity e = EntityType.ENDERMAN.create(w, SpawnReason.TRIGGERED);
-            if (e == null) continue;
-            e.refreshPositionAndAngles(x, owner.getY(), z, 0, 0);
-            e.setCustomName(Text.literal("The Null"));
-            if (target != null) e.setTarget(target);
-            w.spawnEntity(e);
-            NULLS.put(e, 600);
-        }
-    }
-
     private static void tick(net.minecraft.server.MinecraftServer s) {
-        Iterator<Map.Entry<EndermanEntity, Integer>> ni = NULLS.entrySet().iterator();
-        while (ni.hasNext()) {
-            Map.Entry<EndermanEntity, Integer> e = ni.next();
-            if (!e.getKey().isAlive()) { ni.remove(); continue; }
-            if (e.setValue(e.getValue() - 1) <= 1) { e.getKey().discard(); ni.remove(); }
-        }
-
         Iterator<Map.Entry<UUID, Ward>> it = WARDS.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<UUID, Ward> e = it.next();

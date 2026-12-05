@@ -12,8 +12,10 @@ One mod, one jar. Works in singleplayer, on a LAN world and on a dedicated serve
 | `/homebase give <ward_sword\|phantom_daggers\|wild_sword\|beam_bow\|heart\|null_horn>` | Strength SMP / Null Horn items (`give all` gives everything) |
 | `/homebase strength set <player> <0-5>` | Set a player's Strength level |
 | `/homebase tp farlands` | Teleport to the original Far Lands coordinates (x=12,550,821) |
-| `/homebase bot spawn <count>` | Spawns fighter bots (needs the **Carpet** mod from Modrinth on the server) |
-| `/homebase bot clear` | Removes all bots |
+| `/bot spawn <fighter\|hard\|mace\|naked\|normal\|null\|redstoner\|slayer\|spear\|stacked>` | Spawns a bot (needs **Carpet**) |
+| `/bot follow\|attack\|shield\|jump\|walk\|run\|stop` | Orders all bots |
+| `/bot slayer attack` | Slayers go after everyone except their owner |
+| `/bot clear` | Removes all bots |
 | `/homebase owner add\|remove <player>` | Console only |
 
 ## Rods (Unstable SMP style)
