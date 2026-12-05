@@ -120,7 +120,7 @@ public final class AbilityEvents {
                 continue;
             }
             sp.setVelocity(0, 0, 0);
-            sp.velocityModified = true;
+            sp.knockedBack = true;
             sp.fallDistance = 0;
             if (w.tick > CHARGE_TICKS && w.tick % 4 == 0)
                 Beams.fire(sp, 0, cfg("ward_beam_length", 50), (float) cfg("ward_damage", 4), ParticleTypes.SONIC_BOOM, cfg("ward_fire", 0) >= 1);
