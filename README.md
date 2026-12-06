@@ -12,7 +12,7 @@ One mod, one jar. Works in singleplayer, on a LAN world and on a dedicated serve
 | `/homebase give <ward_sword\|phantom_daggers\|wild_sword\|beam_bow\|heart\|null_horn>` | Strength SMP / Null Horn items (`give all` gives everything) |
 | `/homebase strength set <player> <0-5>` | Set a player's Strength level |
 | `/homebase tp farlands` | Teleport to the original Far Lands coordinates (x=12,550,821) |
-| `/bot spawn <fighter\|hard\|mace\|naked\|normal\|null\|redstoner\|slayer\|spear\|stacked>` | Spawns a bot (Carpet is bundled) |
+| `/bot spawn <fighter\|hard\|mace\|naked\|normal\|null\|redstoner\|slayer\|spear\|stacked>` | Spawns a bot |
 | `/bot follow\|attack\|shield\|jump\|walk\|run\|stop` | Orders all bots |
 | `/bot slayer attack` | Slayers go after everyone except their owner |
 | `/bot clear` | Removes all bots |
@@ -32,7 +32,6 @@ Ward Sword (hang in air, charge 3s, then a sonic beam), Raycast Bow, Phantom Dag
 Ward Sword numbers are editable in the GUI (cooldown, damage, air time, blocks up, beam length, fire).
 
 ## Mods to install alongside (Modrinth, server side)
-- Carpet (MIT, by gnembon) is bundled inside this jar.
 - **Unstable Generation** (Far Lands, Underworld, Great Sea, Mist) or a "Farlands" mod for 1.21.11: world generation is
   not reimplemented here; these mods already do it accurately.
 

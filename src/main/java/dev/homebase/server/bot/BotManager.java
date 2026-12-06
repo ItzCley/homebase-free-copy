@@ -25,8 +25,8 @@ import java.util.*;
 import java.util.function.Predicate;
 
 /**
- * Bots are Carpet fake players (install the "Carpet" mod). This class gives them kits and decides, every tick,
- * which player action each one takes.
+ * Bots are {@link BotPlayer}s: real server-side players with no client (no Carpet needed). This class gives them
+ * kits and decides, every tick, which player action each one takes.
  */
 public final class BotManager {
     public enum Type { FIGHTER, HARD, MACE, NAKED, NORMAL, NULL, REDSTONER, SLAYER, SPEAR, STACKED, MAFIA;
@@ -34,7 +34,7 @@ public final class BotManager {
 
     private enum Mode { FOLLOW, ATTACK, SHIELD, JUMP, WALK, RUN, STOP }
 
-    // hotbar slots as Carpet numbers them (1-9)
+    // hotbar slots, numbered 1-9
     private static final int WEAPON = 1, GAPPLE = 2, PEARL = 3, WIND = 4, HEAL = 5, WATER = 6, WEB = 7, MACE = 8, AXE = 9;
 
     private static final class Bot {
@@ -183,15 +183,16 @@ public final class BotManager {
         return n;
     }
 
-    public static boolean carpetPresent(MinecraftServer s) {
-        return s.getCommandManager().getDispatcher().getRoot().getChild("player") != null;
-    }
+    /** Bots no longer need Carpet; kept so older callers still work. */
+    public static boolean carpetPresent(MinecraftServer s) { return true; }
 
     private static void run(MinecraftServer s, String cmd) {
         s.getCommandManager().parseAndExecute(s.getCommandSource().withSilent(), cmd);
     }
 
-    private static void act(MinecraftServer s, Bot b, String action) { run(s, "player " + b.name + " " + action); }
+    private static void act(MinecraftServer s, Bot b, String action) {
+        if (s.getPlayerManager().getPlayer(b.name) instanceof BotPlayer bp) bp.act(action);
+    }
 
     // ---------- spawning ----------
 
@@ -227,8 +228,7 @@ public final class BotManager {
     private static String pick(String[] options) { return options[RANDOM.nextInt(options.length)]; }
 
     private static void summon(MinecraftServer s, ServerWorld w, Vec3d at, String name) {
-        run(s, String.format(Locale.ROOT, "execute in %s positioned %.2f %.2f %.2f run player %s spawn",
-            w.getRegistryKey().getValue(), at.x, at.y, at.z, name));
+        BotPlayer.spawn(s, w, name, at);
     }
 
     private static Bot spawn(MinecraftServer s, ServerWorld w, Vec3d at, String owner, Type t) {
@@ -418,6 +418,7 @@ public final class BotManager {
     // ---------- brain ----------
 
     private static void tick(MinecraftServer s) {
+        BotPlayer.flushLeaving(s);
         tickEvents();
         Iterator<Bot> it = BOTS.values().iterator();
         while (it.hasNext()) {
@@ -636,8 +637,8 @@ public final class BotManager {
 
         // critical hit: jump, stop sprinting, strike on the way down
         if (b.critWait > 0) {
-            if (falling) {
-                act(s, b, "attack once");
+            if (falling && bot instanceof BotPlayer bp && bp.critReady()) {
+                act(s, b, "attack crit");
                 b.critWait = 0;
                 b.attackCd = cooldown(b.type);
                 b.resprint = 2;

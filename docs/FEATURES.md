@@ -70,6 +70,6 @@ Bliss, Glitch, Infuse, Lifesteal ("more levels, more hearts"), Ranked SMP.
 ## Progress log
 - Stage 1-3 done (see section 0).
 - Stage 4 (GUI): panel, sidebar, search, rows, star/gear/toggle, filters, paging, tooltip, settings page (sliders, steppers, reset, save), favorites, open animation. Toggles write to server config; **gameplay behind them is stage 5+** (not implemented yet).
-- Stage 5 (partial): give/strike commands, nuke/stab/wither rods (cast + reel), grapple rod, Carpet-driven fighter bots. Not yet: Ender Pearl Orbital, Orbital Ally, Null Horn, Phantom Daggers, Ward Sword, Bow beam, Heart, Voodoo, Wild Sword, Strength scaling, Far Lands, Underworld.
+- Stage 5 (partial): give/strike commands, nuke/stab/wither rods (cast + reel), grapple rod, native fighter bots (no Carpet). Not yet: Ender Pearl Orbital, Orbital Ally, Null Horn, Phantom Daggers, Ward Sword, Bow beam, Heart, Voodoo, Wild Sword, Strength scaling, Far Lands, Underworld.
 - Stage 5 (second pass): Strength rules, Ward Sword, Raycast Bow, Phantom Daggers, Wild Sword, Heart, Null Horn (approximation: Endermen named "The Null"), `/homebase tp farlands`.
   Not built, nothing reliable found to copy: Voodoo, Ender Pearl Orbital, Orbital Ally. World generation (Far Lands, Underworld): use the Unstable Generation mod instead of a blind rewrite.
