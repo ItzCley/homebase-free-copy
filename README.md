@@ -7,7 +7,7 @@ One mod, one jar. Works in singleplayer, on a LAN world and on a dedicated serve
 ## Commands (owner or console)
 | Command | Effect |
 |---|---|
-| `/homebase give <nuke\|stab\|wither\|grapple\|all> [player]` | Gives the custom fishing rod(s) |
+| `/homebase give <nuke\|stab\|wither\|null_pearl_cannon\|railgun\|grapple\|all> [player]` | Gives the custom fishing rod(s). Strike rods are reusable, no cooldown |
 | `/homebase strike <nuke\|stab\|wither> [x y z]` | Instant strike at you or at coordinates |
 | `/homebase give <ward_sword\|phantom_daggers\|wild_sword\|beam_bow\|heart\|null_horn>` | Strength SMP / Null Horn items (`give all` gives everything) |
 | `/homebase strength set <player> <0-5>` | Set a player's Strength level |
@@ -19,7 +19,7 @@ One mod, one jar. Works in singleplayer, on a LAN world and on a dedicated serve
 | `/homebase owner add\|remove <player>` | Console only |
 
 ## Rods (Unstable SMP style)
-Click once to cast, click again to reel in. Strike rods break and the strike lands ~0.5s later at the hook.
+Click once to cast, click again to reel in. Strike rods are reusable, no cooldown and the strike lands ~0.5s later at the hook.
 Nuke = 10 layers of TNT in a disc. Stab = TNT column down to bedrock. Wither = wither skulls rain down.
 Grappling hook = reel in to be pulled to where the hook landed. Rods work while "Unstable SMP" is on in the GUI (default on).
 
@@ -35,3 +35,6 @@ Ward Sword numbers are editable in the GUI (cooldown, damage, air time, blocks u
 - Carpet (MIT, by gnembon) is bundled inside this jar.
 - **Unstable Generation** (Far Lands, Underworld, Great Sea, Mist) or a "Farlands" mod for 1.21.11: world generation is
   not reimplemented here; these mods already do it accurately.
+
+## Server features (Combat / Items / Players / Staff)
+Combat log, damage limits, damage multipliers, TNT minecart ban, item limits, AFK protection, `/back`, `/announce`, chat mentions, anti-spam, anti-swear, anti-admin-abuse and anti-ping-spoofing now run server-side when their toggle is on. Discord and Anti VPN need an external webhook / IP-lookup service and are not implemented.

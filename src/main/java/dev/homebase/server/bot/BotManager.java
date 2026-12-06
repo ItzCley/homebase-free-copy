@@ -4,8 +4,12 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.NetherPortalBlock;
 import net.minecraft.command.argument.EntityAnchorArgumentType;
+import net.minecraft.entity.effect.StatusEffects;
+import net.minecraft.item.Items;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
@@ -14,6 +18,7 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.*;
@@ -24,13 +29,13 @@ import java.util.function.Predicate;
  * which player action each one takes.
  */
 public final class BotManager {
-    public enum Type { FIGHTER, HARD, MACE, NAKED, NORMAL, NULL, REDSTONER, SLAYER, SPEAR, STACKED;
+    public enum Type { FIGHTER, HARD, MACE, NAKED, NORMAL, NULL, REDSTONER, SLAYER, SPEAR, STACKED, MAFIA;
         public String id() { return name().toLowerCase(Locale.ROOT); } }
 
     private enum Mode { FOLLOW, ATTACK, SHIELD, JUMP, WALK, RUN, STOP }
 
     // hotbar slots as Carpet numbers them (1-9)
-    private static final int WEAPON = 1, GAPPLE = 2, PEARL = 3, WIND = 4, HEAL = 5, WATER = 6, WEB = 7, BUFF = 8;
+    private static final int WEAPON = 1, GAPPLE = 2, PEARL = 3, WIND = 4, HEAL = 5, WATER = 6, WEB = 7, MACE = 8, AXE = 9;
 
     private static final class Bot {
         final String name, owner; final Type type;
@@ -38,24 +43,55 @@ public final class BotManager {
         boolean joined, moving;
         int age, busy, life = -1, totems, totemDelay;
         int attackCd, appleCd, pearlCd, windCd, healCd, webCd;
+        // limited supplies, never refilled once they run out
+        int heals = 5, buffs = 2;
+        int swapBack, resprint, strafeTime, blockSeen, critWait;
+        String strafe = "";
+        int carts, cartCd, flyTicks, flyCd = 100;
+        float lastHealth = 20;
+        Vec3d aim;
+        int stun, skinWait;
+        boolean herald, guarding;
+        int hornWait = 40;
+        Vec3d forward;
+        int rank = 1, invis = 4, invisCd = 10;
         BlockPos water; ServerWorld waterWorld; int waterTicks;
         Bot(String name, String owner, Type type) {
             this.name = name; this.owner = owner; this.type = type;
-            this.totems = switch (type) { case NAKED -> 0; case STACKED -> 20; case HARD, SLAYER, NULL -> 8; default -> 3; };
+            this.totems = switch (type) { case NAKED -> 0; case STACKED -> 6; case HARD, SLAYER -> 3; case NULL, MAFIA -> 0; default -> 2; };
+            this.carts = type == Type.STACKED ? 8 : type == Type.HARD ? 4 : 0;
         }
     }
 
-    private record Portal(ServerWorld world, Vec3d pos, String owner, int[] left) {}
+    private record Task(int[] left, Runnable action) {}
+    private static final class Gate {
+        final ServerWorld world; final List<BlockPos> placed = new ArrayList<>(); int left;
+        Gate(ServerWorld world, int left) { this.world = world; this.left = left; }
+    }
+    private static final String HERALD_NAME = "_________";
 
     private static final Map<String, Bot> BOTS = new LinkedHashMap<>();
-    private static final List<Portal> PORTALS = new ArrayList<>();
+    private static final List<Task> TASKS = new ArrayList<>();
+    private static final List<Gate> GATES = new ArrayList<>();
     private static final Random RANDOM = new Random();
+    // gray banner with: masoned, base gradient, gradient, bend, white roundel, indented bordure
+    private static final String NULL_SHIELD = "shield[base_color=\"gray\",banner_patterns=["
+        + "{pattern:\"minecraft:bricks\",color:\"black\"},"
+        + "{pattern:\"minecraft:gradient_up\",color:\"black\"},"
+        + "{pattern:\"minecraft:gradient\",color:\"black\"},"
+        + "{pattern:\"minecraft:stripe_downright\",color:\"black\"},"
+        + "{pattern:\"minecraft:circle\",color:\"white\"},"
+        + "{pattern:\"minecraft:curly_border\",color:\"black\"}]]";
+    // solid black skin, served from this project's GitHub repo (null.png must be on the main branch)
+    private static final String NULL_SKIN = "https://raw.githubusercontent.com/ItzCley/homebase-free-copy/main/null.png";
 
     private BotManager() {}
 
     public static void register() {
         ServerTickEvents.END_SERVER_TICK.register(BotManager::tick);
-        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { BOTS.clear(); PORTALS.clear(); });
+        // take the temporary portals down before the world saves
+        ServerLifecycleEvents.SERVER_STOPPING.register(s -> closeAllGates());
+        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { BOTS.clear(); TASKS.clear(); });
     }
 
     // ---------- chat style ----------
@@ -78,12 +114,26 @@ public final class BotManager {
                 return 1; });
 
         LiteralArgumentBuilder<ServerCommandSource> spawn = CommandManager.literal("spawn");
-        for (Type t : Type.values()) spawn.then(CommandManager.literal(t.id()).executes(c -> {
+        for (Type t : Type.values()) if (t != Type.MAFIA) spawn.then(CommandManager.literal(t.id()).executes(c -> {
             ServerCommandSource src = c.getSource();
             if (!carpetPresent(src.getServer())) { say(src, "Bots need the Carpet mod on this server."); return 0; }
             ServerPlayerEntity p = src.getPlayerOrThrow();
-            spawn(src.getServer(), (ServerWorld) p.getEntityWorld(), new Vec3d(p.getX(), p.getY(), p.getZ()), p.getNameForScoreboard(), t);
+            ServerWorld w = (ServerWorld) p.getEntityWorld();
+            Vec3d here = new Vec3d(p.getX(), p.getY(), p.getZ());
+            if (t == Type.NULL) {
+                // the Null always steps out of a nether portal
+                Vec3d f = cardinal(p.getYaw());
+                emerge(w, here.add(f.multiply(4)), f.multiply(-1), p.getNameForScoreboard(), -1);
+            } else spawn(src.getServer(), w, here, p.getNameForScoreboard(), t);
             return 1; }));
+        // /bot spawn mafia [1-5]
+        LiteralArgumentBuilder<ServerCommandSource> mafia = CommandManager.literal("mafia")
+            .executes(c -> spawnMafia(c.getSource(), 1));
+        for (int r = 1; r <= 5; r++) {
+            int rank = r;
+            mafia.then(CommandManager.literal(Integer.toString(r)).executes(c -> spawnMafia(c.getSource(), rank)));
+        }
+        spawn.then(mafia);
         bot.then(spawn);
 
         for (Mode m : Mode.values()) bot.then(CommandManager.literal(m.name().toLowerCase(Locale.ROOT)).executes(c -> {
@@ -103,12 +153,32 @@ public final class BotManager {
         dispatcher.register(bot);
     }
 
+    private static int spawnMafia(ServerCommandSource src, int rank) {
+        if (!carpetPresent(src.getServer())) { say(src, "Bots need the Carpet mod on this server."); return 0; }
+        ServerPlayerEntity p = src.getPlayer();
+        if (p == null) return 0;
+        Bot b = spawn(src.getServer(), (ServerWorld) p.getEntityWorld(), new Vec3d(p.getX(), p.getY(), p.getZ()), p.getNameForScoreboard(), Type.MAFIA);
+        b.rank = rank;
+        return 1;
+    }
+
     private static int setMode(MinecraftServer s, Mode m, Type only) {
         int n = 0;
         for (Bot b : BOTS.values()) {
-            if (only != null && b.type != only) continue;
-            b.mode = m; b.moving = false; b.busy = 0; n++;
-            if (b.joined) { act(s, b, "stop"); offhand(s, b, m == Mode.SHIELD ? "shield" : b.totems > 0 ? "totem_of_undying" : "air"); }
+            if (b.herald || only != null && b.type != only) continue;
+            b.mode = m; b.moving = false; b.busy = 0; b.swapBack = 0; b.resprint = 0; b.critWait = 0; b.strafe = ""; n++;
+            if (b.flyTicks > 0) { b.flyTicks = 0; chestplate(s, b); }
+            if (!b.joined) continue;
+            act(s, b, "stop");
+            act(s, b, "hotbar " + WEAPON);
+            ServerPlayerEntity p = s.getPlayerManager().getPlayer(b.name);
+            if (p == null) continue;
+            boolean holdsTotem = p.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING);
+            if (m == Mode.SHIELD) {
+                if (holdsTotem) b.totems++; // put it back in the bag
+                offhand(s, b, b.type == Type.NULL ? NULL_SHIELD : "shield");
+            } else if (b.type != Type.NULL && p.getOffHandStack().isOf(Items.SHIELD)) offhand(s, b, "air");
+            b.guarding = false;
         }
         return n;
     }
@@ -133,47 +203,137 @@ public final class BotManager {
                 StringBuilder sb = new StringBuilder("_");
                 for (int i = 0; i < 11; i++) sb.append(chars.charAt(RANDOM.nextInt(chars.length())));
                 name = sb.toString();
-            } else name = "Bot" + (100 + RANDOM.nextInt(900));
+            } else name = playerName();
         } while (BOTS.containsKey(name) || s.getPlayerManager().getPlayer(name) != null);
         return name;
+    }
+
+    /** Made-up gamer tags (not copied from real accounts). Always within the 16 character limit. */
+    private static String playerName() {
+        String[] start = {"Vex", "Kyro", "Zeph", "Nyx", "Riven", "Frost", "Lumi", "Drax", "Pixel", "Mako", "Sorin", "Quill", "Astro", "Blaze", "Echo", "Juno"};
+        String[] end = {"ify", "zz", "ito", "wave", "fps", "plays", "pvp", "ix", "core", "byte", "ly", "on"};
+        String n = pick(start) + pick(end);
+        switch (RANDOM.nextInt(6)) {
+            case 0 -> n = n.toLowerCase(Locale.ROOT);
+            case 1 -> n = n + RANDOM.nextInt(100);
+            case 2 -> n = "x" + n + "_";
+            case 3 -> n = "its" + n;
+            case 4 -> n = n.toLowerCase(Locale.ROOT) + "_" + (RANDOM.nextInt(90) + 10);
+            default -> {}
+        }
+        return n.length() > 16 ? n.substring(0, 16) : n;
+    }
+
+    private static String pick(String[] options) { return options[RANDOM.nextInt(options.length)]; }
+
+    private static void summon(MinecraftServer s, ServerWorld w, Vec3d at, String name) {
+        run(s, String.format(Locale.ROOT, "execute in %s positioned %.2f %.2f %.2f run player %s spawn",
+            w.getRegistryKey().getValue(), at.x, at.y, at.z, name));
     }
 
     private static Bot spawn(MinecraftServer s, ServerWorld w, Vec3d at, String owner, Type t) {
         Bot b = new Bot(newName(s, t), owner, t);
         BOTS.put(b.name, b);
-        run(s, String.format(Locale.ROOT, "execute in %s positioned %.2f %.2f %.2f run player %s spawn",
-            w.getRegistryKey().getValue(), at.x, at.y, at.z, b.name));
+        summon(s, w, at, b.name);
         return b;
     }
 
-    /** Null Horn: a portal opens, then the Null steps out and attacks. It leaves after 60 seconds. */
+    // ---------- the Null Horn sequence ----------
+
+    /**
+     * A portal opens behind the player and "_________" steps out and blows a Dream horn. Then portals open
+     * further back and the Nulls come out of them. The {@code pos} argument is no longer used.
+     */
     public static void nullPortal(ServerWorld w, Vec3d pos, String owner) {
-        PORTALS.add(new Portal(w, pos, owner, new int[]{40}));
+        ServerPlayerEntity p = w.getServer().getPlayerManager().getPlayer(owner);
+        if (p == null) return;
+        Vec3d f = cardinal(p.getYaw());
+        Vec3d at = new Vec3d(p.getX(), p.getY(), p.getZ()).subtract(f.multiply(4));
+        openGate(w, at, f, 140);
+        later(30, () -> {
+            MinecraftServer s = w.getServer();
+            if (BOTS.containsKey(HERALD_NAME) || s.getPlayerManager().getPlayer(HERALD_NAME) != null) return;
+            Bot b = new Bot(HERALD_NAME, owner, Type.NULL);
+            b.herald = true;
+            b.mode = Mode.STOP;
+            b.forward = f;
+            b.life = 300;
+            BOTS.put(b.name, b);
+            summon(s, w, at.add(f), b.name);
+        });
     }
 
-    private static void tickPortals(MinecraftServer s) {
-        Iterator<Portal> it = PORTALS.iterator();
-        while (it.hasNext()) {
-            Portal p = it.next();
-            Vec3d c = p.pos();
-            for (double y = 0; y <= 3; y += 0.25) for (double x = -1; x <= 1; x += 0.25) {
-                boolean frame = Math.abs(x) == 1 || y == 0 || y == 3;
-                if (frame || RANDOM.nextInt(12) == 0)
-                    p.world().spawnParticles(ParticleTypes.REVERSE_PORTAL, c.x + x, c.y + y, c.z, 1, 0, 0, 0, 0);
-            }
-            if (--p.left()[0] > 0) continue;
-            it.remove();
-            Bot b = spawn(s, p.world(), c, p.owner(), Type.NULL);
+    private static void nullsArrive(ServerWorld w, Vec3d herald, Vec3d f, String owner) {
+        Vec3d side = new Vec3d(-f.z, 0, f.x);
+        for (int i = -1; i <= 1; i++)
+            emerge(w, herald.subtract(f.multiply(6)).add(side.multiply(i * 5)), f, owner, 1200);
+    }
+
+    /** Opens a portal, then a Null walks out of it. */
+    private static void emerge(ServerWorld w, Vec3d at, Vec3d f, String owner, int life) {
+        openGate(w, at, f, 120);
+        later(30, () -> {
+            Bot b = spawn(w.getServer(), w, at.add(f), owner, Type.NULL);
             b.mode = Mode.ATTACK;
-            b.life = 1200;
+            b.life = life;
+        });
+    }
+
+    private static Vec3d cardinal(float yaw) {
+        Vec3d d = Vec3d.fromPolar(0, yaw);
+        return Math.abs(d.x) > Math.abs(d.z) ? new Vec3d(Math.signum(d.x), 0, 0) : new Vec3d(0, 0, Math.signum(d.z));
+    }
+
+    /** A temporary 4x5 nether portal. It only fills empty space, so nothing in the world is destroyed. */
+    private static void openGate(ServerWorld w, Vec3d at, Vec3d f, int ticks) {
+        boolean alongZ = Math.abs(f.x) > 0.5;
+        BlockState portal = Blocks.NETHER_PORTAL.getDefaultState()
+            .with(NetherPortalBlock.AXIS, alongZ ? Direction.Axis.Z : Direction.Axis.X);
+        BlockPos base = BlockPos.ofFloored(at);
+        Gate gate = new Gate(w, ticks);
+        for (int y = -1; y <= 3; y++) for (int i = -1; i <= 2; i++) {
+            BlockPos pos = alongZ ? base.add(0, y, i) : base.add(i, y, 0);
+            if (!w.getBlockState(pos).isAir()) continue;
+            boolean frame = y == -1 || y == 3 || i == -1 || i == 2;
+            // flags 18: send to players, but no neighbour updates, so the portal does not pop
+            w.setBlockState(pos, frame ? Blocks.OBSIDIAN.getDefaultState() : portal, 18);
+            gate.placed.add(pos);
         }
+        GATES.add(gate);
+        w.spawnParticles(ParticleTypes.REVERSE_PORTAL, at.x, at.y + 1.5, at.z, 80, 0.8, 1.2, 0.8, 0.1);
+    }
+
+    private static void closeGate(Gate g) {
+        for (BlockPos pos : g.placed) {
+            BlockState now = g.world.getBlockState(pos);
+            if (now.isOf(Blocks.OBSIDIAN) || now.isOf(Blocks.NETHER_PORTAL)) g.world.setBlockState(pos, Blocks.AIR.getDefaultState(), 18);
+        }
+    }
+
+    private static void closeAllGates() {
+        GATES.forEach(BotManager::closeGate);
+        GATES.clear();
+    }
+
+    private static void later(int ticks, Runnable action) { TASKS.add(new Task(new int[]{ticks}, action)); }
+
+    private static void tickEvents() {
+        List<Task> due = new ArrayList<>();
+        TASKS.removeIf(t -> --t.left()[0] <= 0 && due.add(t));
+        due.forEach(t -> t.action().run());
+        GATES.removeIf(g -> {
+            if (--g.left > 0) return false;
+            closeGate(g);
+            return true;
+        });
     }
 
     public static int clear(MinecraftServer s) {
         int n = BOTS.size();
         for (Bot b : BOTS.values()) { act(s, b, "kill"); removeWater(b); }
         BOTS.clear();
-        PORTALS.clear();
+        TASKS.clear();
+        closeAllGates();
         return n;
     }
 
@@ -189,39 +349,76 @@ public final class BotManager {
 
     private static void equip(MinecraftServer s, Bot b) {
         run(s, "gamemode survival " + b.name);
+        if (b.herald) {
+            // only a chestplate with quartz trim, and a Dream horn
+            slot(s, b, "armor.chest", "minecraft:netherite_chestplate[trim={pattern:\"minecraft:flow\",material:\"minecraft:quartz\"}]");
+            hotbar(s, b, WEAPON, "minecraft:goat_horn[instrument=\"minecraft:dream_goat_horn\"]");
+            act(s, b, "hotbar " + WEAPON);
+            return;
+        }
+        if (b.type == Type.MAFIA) {
+            // invisible netherite; rank shows as the colour of the eye trim
+            String[][] set = {{"head", "helmet"}, {"legs", "leggings"}, {"feet", "boots"}};
+            for (String[] a : set) slot(s, b, "armor." + a[0], "minecraft:netherite_" + a[1] + "[enchantments=" + armorEnchants(a[0]) + "]");
+            chestplate(s, b);
+            hotbar(s, b, WEAPON, "minecraft:netherite_sword[enchantments={\"minecraft:sharpness\":5,\"minecraft:unbreaking\":3}]");
+            if (b.rank >= 4) hotbar(s, b, GAPPLE, "minecraft:enchanted_golden_apple 4");
+            if (b.rank == 5) hotbar(s, b, MACE, "minecraft:mace[enchantments={\"minecraft:density\":4,\"minecraft:wind_burst\":1}]");
+            act(s, b, "hotbar " + WEAPON);
+            return;
+        }
         String m = switch (b.type) { case HARD, NULL, SLAYER, STACKED -> "netherite"; case NORMAL, REDSTONER -> "iron"; default -> "diamond"; };
         if (b.type != Type.NAKED) {
             String[][] armor = {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}};
             for (String[] a : armor) {
-                String extra = "[enchantments={\"minecraft:protection\":4}";
+                String extra = "[enchantments=" + armorEnchants(a[0]);
                 if (b.type == Type.NULL) extra += ",trim={pattern:\"minecraft:flow\",material:\"minecraft:netherite\"}";
                 slot(s, b, "armor." + a[0], "minecraft:" + m + "_" + a[1] + extra + "]");
             }
         }
         String weapon = switch (b.type) {
-            case MACE -> "minecraft:mace";
-            case SPEAR -> "minecraft:" + m + "_spear";
-            default -> "minecraft:" + m + "_sword[enchantments={\"minecraft:sharpness\":" + (m.equals("netherite") ? 5 : 3) + "}]";
+            case SPEAR -> "minecraft:" + m + "_spear[enchantments={\"minecraft:sharpness\":4,\"minecraft:unbreaking\":3}]";
+            default -> "minecraft:" + m + "_sword[enchantments={\"minecraft:sharpness\":" + (m.equals("netherite") ? 5 : 3) + ",\"minecraft:unbreaking\":3}]";
         };
         hotbar(s, b, WEAPON, weapon);
         if (b.type != Type.NAKED) {
-            hotbar(s, b, GAPPLE, "minecraft:golden_apple 64");
-            hotbar(s, b, PEARL, "minecraft:ender_pearl 16");
-            hotbar(s, b, WIND, "minecraft:wind_charge 64");
-            hotbar(s, b, HEAL, "minecraft:splash_potion[potion_contents={potion:\"minecraft:strong_healing\"}]");
+            hotbar(s, b, GAPPLE, "minecraft:golden_apple 8");
+            hotbar(s, b, PEARL, "minecraft:ender_pearl 6");
+            hotbar(s, b, WIND, "minecraft:wind_charge " + (b.type == Type.MACE ? 64 : 16));
             hotbar(s, b, WATER, "minecraft:water_bucket");
-            hotbar(s, b, WEB, "minecraft:cobweb 64");
-            hotbar(s, b, BUFF, "minecraft:splash_potion[potion_contents={potion:\"minecraft:strong_strength\"}]");
-            if (b.type == Type.REDSTONER) hotbar(s, b, 9, "minecraft:redstone_block 64");
-            offhand(s, b, "totem_of_undying");
+            hotbar(s, b, WEB, "minecraft:cobweb 8");
+            if (hasMace(b.type)) hotbar(s, b, MACE, "minecraft:mace[enchantments={\"minecraft:density\":3,\"minecraft:wind_burst\":1}]");
+            hotbar(s, b, AXE, "minecraft:" + m + "_axe[enchantments={\"minecraft:sharpness\":4,\"minecraft:unbreaking\":3}]");
+            if (b.type == Type.NULL) offhand(s, b, NULL_SHIELD); // Nulls carry a shield instead of totems
+            else if (b.totems > 0) { offhand(s, b, "totem_of_undying"); b.totems--; }
         }
         act(s, b, "hotbar " + WEAPON);
+    }
+
+    private static String armorEnchants(String piece) {
+        return "{\"minecraft:protection\":4,\"minecraft:unbreaking\":3" + (piece.equals("feet") ? ",\"minecraft:feather_falling\":4" : "") + "}";
+    }
+
+    /** The chestplate a flying bot puts back on after using its elytra. */
+    private static void chestplate(MinecraftServer s, Bot b) {
+        String item = "minecraft:" + (b.type == Type.MAFIA ? "netherite" : "diamond") + "_chestplate[enchantments=" + armorEnchants("chest");
+        if (b.type == Type.MAFIA && b.rank >= 2) {
+            String material = switch (b.rank) { case 2 -> "copper"; case 3 -> "iron"; case 4 -> "gold"; default -> "diamond"; };
+            item += ",trim={pattern:\"minecraft:eye\",material:\"minecraft:" + material + "\"}";
+        }
+        slot(s, b, "armor.chest", item + "]");
+    }
+
+    private static boolean canMace(Bot b) { return hasMace(b.type) || b.type == Type.MAFIA && b.rank == 5; }
+
+    private static boolean hasMace(Type t) {
+        return t == Type.MACE || t == Type.HARD || t == Type.NULL || t == Type.SLAYER || t == Type.STACKED;
     }
 
     // ---------- brain ----------
 
     private static void tick(MinecraftServer s) {
-        tickPortals(s);
+        tickEvents();
         Iterator<Bot> it = BOTS.values().iterator();
         while (it.hasNext()) {
             Bot b = it.next();
@@ -236,32 +433,83 @@ public final class BotManager {
             if (!b.joined) {
                 b.joined = true;
                 equip(s, b);
+                if (b.type == Type.NULL) b.skinWait = 20;
                 ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
-                if (owner != null) owner.sendMessage(msg(b.name + " (" + b.type.id() + ", normal) is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
+                if (owner != null && !b.herald) owner.sendMessage(msg(b.name + " (" + b.type.id() + ", normal) is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
                 continue;
             }
             if (b.life > 0 && --b.life == 0) { act(s, b, "kill"); removeWater(b); it.remove(); continue; }
+            // the skin is applied by the SkinRestorer mod, a moment after the Null has joined
+            if (b.skinWait > 0 && --b.skinWait == 0) {
+                if (s.getCommandManager().getDispatcher().getRoot().getChild("skin") != null)
+                    run(s, "skin set web classic \"" + NULL_SKIN + "\" " + b.name);
+                else {
+                    ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
+                    if (owner != null) owner.sendMessage(msg("Install the SkinRestorer mod to give the Null its black skin."), false);
+                }
+            }
+            if (b.herald) {
+                ServerWorld w = (ServerWorld) p.getEntityWorld();
+                Vec3d here = new Vec3d(p.getX(), p.getY(), p.getZ());
+                if (b.hornWait > 0) {
+                    p.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, here.add(b.forward.multiply(8)).add(0, 1.6, 0));
+                    if (--b.hornWait == 0) {
+                        act(s, b, "use once");
+                        Vec3d f = b.forward;
+                        String owner = b.owner;
+                        later(40, () -> nullsArrive(w, here, f, owner));
+                    }
+                }
+                continue;
+            }
             think(s, b, p);
         }
     }
 
     private static void think(MinecraftServer s, Bot b, ServerPlayerEntity bot) {
+        b.cartCd--; b.flyCd--; b.invisCd--;
         b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--;
+        // after an attribute swap, go back to the sword
+        if (b.swapBack > 0 && --b.swapBack == 0 && b.busy <= 0) act(s, b, "hotbar " + WEAPON);
+        // sprint reset (w-tap) finishes here
+        if (b.resprint > 0 && --b.resprint == 0 && b.moving) { act(s, b, "move forward"); act(s, b, "sprint"); }
 
         // a new totem takes a moment to move into the offhand, like a real player
         if (b.type != Type.NAKED && b.mode != Mode.SHIELD && b.totems > 0 && bot.getOffHandStack().isEmpty()) {
-            if (++b.totemDelay >= 8) { offhand(s, b, "totem_of_undying"); b.totems--; b.totemDelay = 0; }
+            if (++b.totemDelay >= 10) { offhand(s, b, "totem_of_undying"); b.totems--; b.totemDelay = 0; }
         }
 
         if (b.busy > 0) {
-            if (--b.busy == 0) { act(s, b, "stop"); act(s, b, "hotbar " + WEAPON); b.moving = false; }
+            b.guarding = false;
+            if (--b.busy == 0) { act(s, b, "stop"); act(s, b, "hotbar " + WEAPON); b.moving = false; b.strafe = ""; }
             return;
         }
 
         ServerWorld w = (ServerWorld) bot.getEntityWorld();
 
+        // jump reset: jump the moment a hit lands, to take less knockback
+        float now = bot.getHealth();
+        boolean hit = now < b.lastHealth;
+        b.lastHealth = now;
+        boolean good = b.type == Type.MAFIA || b.type == Type.HARD || b.type == Type.SLAYER || b.type == Type.NULL || b.type == Type.STACKED;
+        if (hit && b.mode == Mode.ATTACK && bot.isOnGround() && RANDOM.nextInt(10) < (good ? 8 : 3)) act(s, b, "jump once");
+        // walked into a block: jump over it
+        else if (b.moving && bot.horizontalCollision && bot.isOnGround()) act(s, b, "jump once");
+
+        // hit-select: answer a hit straight away if the swing is nearly ready
+        if (hit && good && b.attackCd <= 3) b.attackCd = 0;
+
+        // mafia: splash invisibility again whenever it is gone
+        if (b.type == Type.MAFIA && b.flyTicks <= 0 && b.invisCd <= 0 && b.invis > 0 && !bot.hasStatusEffect(StatusEffects.INVISIBILITY)) {
+            hotbar(s, b, HEAL, "minecraft:splash_potion[potion_contents={potion:\"minecraft:long_invisibility\"}]");
+            use(s, b, HEAL, "look down", 5);
+            b.invis--;
+            b.invisCd = 60;
+            return;
+        }
+
         // stuck in a cobweb: pour water on it, pick the water back up shortly after
-        if (b.type != Type.NAKED && b.water == null && w.getBlockState(bot.getBlockPos()).isOf(Blocks.COBWEB)) {
+        if (b.type != Type.NAKED && b.type != Type.MAFIA && b.water == null && w.getBlockState(bot.getBlockPos()).isOf(Blocks.COBWEB)) {
             act(s, b, "hotbar " + WATER);
             act(s, b, "look down");
             b.water = bot.getBlockPos().toImmutable();
@@ -281,7 +529,9 @@ public final class BotManager {
             case FOLLOW -> {
                 ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
                 if (owner == null || owner.getEntityWorld() != w) return;
-                look(bot, owner);
+                if (bot.squaredDistanceTo(owner) > 9 || b.age % 120 > 30) look(bot, owner);
+                else if (b.age % 120 == 1) bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, new Vec3d(
+                    bot.getX() + RANDOM.nextInt(9) - 4, bot.getEyeY() + RANDOM.nextInt(3) - 1, bot.getZ() + RANDOM.nextInt(9) - 4));
                 chase(s, b, bot.squaredDistanceTo(owner) > 9);
             }
             case ATTACK -> fight(s, b, bot, w);
@@ -301,62 +551,245 @@ public final class BotManager {
         }
         if (target == null) { chase(s, b, false); return; }
         double dist = Math.sqrt(best);
-        boolean supplies = b.type != Type.NAKED;
         float health = bot.getHealth();
+        boolean skilled = b.type == Type.MAFIA || b.type == Type.HARD || b.type == Type.SLAYER || b.type == Type.NULL || b.type == Type.STACKED;
 
-        if (supplies) {
-            if (health <= 8 && b.windCd <= 0 && bot.isOnGround() && dist < 6) {
-                // wind charge at the feet to get away before healing
-                use(s, b, WIND, "look down", 4);
-                act(s, b, "jump once");
-                b.windCd = 120;
-                return;
-            }
-            if (health <= 10 && b.healCd <= 0) { hotbar(s, b, HEAL, "minecraft:splash_potion[potion_contents={potion:\"minecraft:strong_healing\"}]"); use(s, b, HEAL, "look down", 4); b.healCd = 80; return; }
-            if (health <= 14 && b.appleCd <= 0) {
-                act(s, b, "hotbar " + GAPPLE);
-                act(s, b, "use continuous");
-                b.busy = 36;
-                b.appleCd = 200;
-                return;
-            }
-            if (b.age % 1200 == 40) { hotbar(s, b, BUFF, "minecraft:splash_potion[potion_contents={potion:\"minecraft:strong_strength\"}]"); use(s, b, BUFF, "look down", 4); return; }
-            if (dist > 14 && b.pearlCd <= 0) {
-                bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, new Vec3d(target.getX(), target.getEyeY() + dist * 0.2, target.getZ()));
-                act(s, b, "hotbar " + PEARL);
-                act(s, b, "use once");
-                b.busy = 4;
-                b.pearlCd = 160;
-                return;
-            }
-            if (dist < 4.5 && b.webCd <= 0) {
-                BlockPos feet = target.getBlockPos();
-                if (w.getBlockState(feet).isAir()) {
-                    look(bot, target);
-                    act(s, b, "hotbar " + WEB);
-                    w.setBlockState(feet, Blocks.COBWEB.getDefaultState());
-                    b.busy = 6;
-                    b.webCd = 160;
-                    return;
-                }
-            }
-            if (b.type == Type.MACE && b.windCd <= 0 && bot.isOnGround() && dist < 4) {
-                use(s, b, WIND, "look down", 4);
-                act(s, b, "jump once");
-                b.windCd = 80;
-                return;
-            }
+        if (b.flyTicks > 0) { fly(s, b, bot, target, dist); return; }
+        // mace bot: elytra up, drop onto the target with the mace
+        if ((b.type == Type.MACE || b.type == Type.MAFIA && b.rank >= 3) && b.flyCd <= 0 && bot.isOnGround() && dist > 4 && dist < 30 && health > 8) {
+            act(s, b, "stop");
+            b.moving = false;
+            b.strafe = "";
+            slot(s, b, "armor.chest", "minecraft:elytra");
+            act(s, b, "jump once");
+            b.flyTicks = 70;
+            b.flyCd = 240;
+            return;
         }
 
-        look(bot, target);
-        chase(s, b, dist > 2.5);
+        if (b.type == Type.MAFIA && b.rank >= 4 && health <= 12 && b.appleCd <= 0) {
+            act(s, b, "stop");
+            act(s, b, "hotbar " + GAPPLE);
+            act(s, b, "use continuous");
+            act(s, b, "move backward");
+            b.moving = false;
+            b.strafe = "";
+            b.busy = 34;
+            b.appleCd = 600;
+            return;
+        }
+        if (b.type != Type.NAKED && b.type != Type.MAFIA && useSupplies(s, b, bot, w, target, dist, health)) { b.critWait = 0; return; }
+
+        // turn toward the target over a few ticks instead of snapping, with a little error
+        double miss = skilled ? 0.08 : 0.22;
+        Vec3d want = new Vec3d(
+            target.getX() + (RANDOM.nextDouble() - 0.5) * miss,
+            target.getEyeY() - 0.25 + (RANDOM.nextDouble() - 0.5) * miss,
+            target.getZ() + (RANDOM.nextDouble() - 0.5) * miss);
+        b.aim = b.aim == null || b.aim.squaredDistanceTo(want) > 64 ? want
+            : b.aim.add(want.subtract(b.aim).multiply(skilled ? 0.7 : 0.45));
+        bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, b.aim);
+        // combo spacing: stay at the edge of reach instead of walking into the target
+        chase(s, b, dist > 2.6);
+        strafe(s, b, dist < 5, skilled);
+
         double reach = b.type == Type.SPEAR ? 4.2 : 3.0;
-        boolean smash = b.type == Type.MACE && !bot.isOnGround() && bot.getVelocity().y < -0.2;
-        if (dist <= reach && (b.attackCd <= 0 || smash)) {
-            act(s, b, "attack once");
-            b.attackCd = switch (b.type) { case MACE -> 34; case SPEAR -> 22; case NORMAL, NAKED, REDSTONER -> 16; default -> 12; };
-            if ((b.type == Type.HARD || b.type == Type.SLAYER || b.type == Type.NULL) && bot.isOnGround()) act(s, b, "jump once");
+        boolean falling = !bot.isOnGround() && bot.getVelocity().y < -0.1;
+        boolean kit = b.type != Type.NAKED;
+        b.blockSeen = target.isBlocking() ? b.blockSeen + 1 : 0;
+        if (dist > reach) return;
+
+        // Null: hold the shield up between swings, drop it just before the next attack
+        if (b.type == Type.NULL) {
+            if (b.guarding) {
+                if (b.attackCd <= 2 || dist > 4.5) {
+                    act(s, b, "stop");
+                    b.guarding = false;
+                    b.moving = false;
+                    b.strafe = "";
+                }
+                return;
+            }
+            if (b.attackCd > 7 && dist <= 4) {
+                act(s, b, "use continuous");
+                b.guarding = true;
+                return;
+            }
         }
+        if (b.stun > 0 && --b.stun == 0) {
+            swapHit(s, b, MACE);
+            return;
+        }
+        // shield up: swap to the axe and hit on the same tick (after a short reaction time)
+        if (kit && b.type != Type.MAFIA && b.blockSeen >= (skilled ? 3 : 8)) {
+            swapHit(s, b, AXE);
+            if (canMace(b) && falling) b.stun = 1; // stun slam
+            b.blockSeen = 0;
+            return;
+        }
+        // falling: attribute swap from sword to mace for the smash
+        if (kit && canMace(b) && falling && bot.fallDistance > 1.3) {
+            swapHit(s, b, MACE);
+            return;
+        }
+        if (b.attackCd > 0) return;
+
+        // critical hit: jump, stop sprinting, strike on the way down
+        if (b.critWait > 0) {
+            if (falling) {
+                act(s, b, "attack once");
+                b.critWait = 0;
+                b.attackCd = cooldown(b.type);
+                b.resprint = 2;
+            } else if (--b.critWait == 0) b.resprint = 1;
+            return;
+        }
+        if (skilled && bot.isOnGround() && RANDOM.nextInt(3) == 0) {
+            act(s, b, "unsprint");
+            act(s, b, "jump once");
+            b.critWait = 14;
+            return;
+        }
+        act(s, b, "attack once");
+        b.attackCd = cooldown(b.type) + RANDOM.nextInt(skilled ? 2 : 5);
+        act(s, b, "unsprint"); // sprint reset for extra knockback on the next hit
+        if (skilled && dist < 2.4 && RANDOM.nextBoolean()) act(s, b, "move backward"); // s-tap to keep spacing
+        b.resprint = 2 + RANDOM.nextInt(2);
+    }
+
+    /** Scripted flight: climb wearing the elytra, swap to the chestplate, steer down and smash. */
+    private static void fly(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerPlayerEntity target, double dist) {
+        int t = 70 - b.flyTicks;
+        b.flyTicks--;
+        Vec3d to = new Vec3d(target.getX() - bot.getX(), 0, target.getZ() - bot.getZ());
+        Vec3d flat = to.length() < 0.5 ? to : to.normalize().multiply(Math.min(0.8, to.length() * 0.15));
+        look(bot, target);
+        if (t >= 2 && t < 16) {
+            bot.setVelocity(flat.x, 0.9, flat.z);
+            bot.knockedBack = true;
+        } else if (t >= 16) {
+            if (t == 16) { chestplate(s, b); act(s, b, "hotbar " + (canMace(b) ? MACE : WEAPON)); }
+            bot.setVelocity(flat.x, bot.getVelocity().y, flat.z);
+            bot.knockedBack = true;
+            boolean smash = dist <= 3.5 && bot.getVelocity().y < -0.1;
+            if (smash) act(s, b, "attack once");
+            if (smash || bot.isOnGround() || b.flyTicks <= 0) {
+                b.flyTicks = 0;
+                b.swapBack = 3;
+                b.attackCd = 13;
+            }
+        }
+    }
+
+    private static int cooldown(Type t) {
+        return switch (t) { case SPEAR -> 22; case NORMAL, NAKED, REDSTONER -> 15; default -> 13; };
+    }
+
+    private static void swapHit(MinecraftServer s, Bot b, int slot) {
+        act(s, b, "hotbar " + slot);
+        act(s, b, "attack once");
+        b.swapBack = 2;
+        b.attackCd = 13;
+    }
+
+    private static void strafe(MinecraftServer s, Bot b, boolean close, boolean skilled) {
+        if (!close) {
+            if (!b.strafe.isEmpty()) { act(s, b, "move"); b.strafe = ""; b.moving = false; }
+            return;
+        }
+        if (--b.strafeTime > 0) return;
+        b.strafe = RANDOM.nextBoolean() ? "left" : "right";
+        b.strafeTime = (skilled ? 6 : 14) + RANDOM.nextInt(10);
+        act(s, b, "move " + b.strafe);
+    }
+
+    /** Healing and utility. Returns true if the bot spent this tick on an item. */
+    private static boolean useSupplies(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w,
+                                       ServerPlayerEntity target, double dist, float health) {
+        if (health <= 8 && b.windCd <= 0 && bot.isOnGround() && dist < 6) {
+            use(s, b, WIND, "look down", 4);
+            act(s, b, "jump once");
+            b.windCd = 160;
+            return true;
+        }
+        if (health <= 10 && b.healCd <= 0 && b.heals > 0) {
+            hotbar(s, b, HEAL, "minecraft:splash_potion[potion_contents={potion:\"minecraft:strong_healing\"}]");
+            use(s, b, HEAL, "look down", 4);
+            b.heals--;
+            b.healCd = 60;
+            return true;
+        }
+        if (health <= 14 && b.appleCd <= 0) {
+            // eat while backing away
+            act(s, b, "stop");
+            act(s, b, "hotbar " + GAPPLE);
+            act(s, b, "use continuous");
+            act(s, b, "move backward");
+            b.moving = false;
+            b.busy = 34;
+            b.appleCd = 220;
+            return true;
+        }
+        if (b.buffs > 0 && b.age % 1800 == 40) {
+            hotbar(s, b, HEAL, "minecraft:splash_potion[potion_contents={potion:\"minecraft:strong_strength\"}]");
+            use(s, b, HEAL, "look down", 4);
+            b.buffs--;
+            return true;
+        }
+        if (dist > 14 && health > 8 && b.pearlCd <= 0) {
+            bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, new Vec3d(target.getX(), target.getEyeY() + dist * 0.2, target.getZ()));
+            act(s, b, "hotbar " + PEARL);
+            act(s, b, "use once");
+            b.busy = 4;
+            b.pearlCd = 200;
+            return true;
+        }
+        // cart PvP: rail at the target's feet, lit TNT minecart on it, back off
+        if (b.carts > 0 && b.cartCd <= 0 && dist < 5 && health > 10 && target.isOnGround()) {
+            BlockPos feet = target.getBlockPos();
+            if (w.getBlockState(feet).isAir() && !w.getBlockState(feet.down()).isAir()) {
+                look(bot, target);
+                hotbar(s, b, HEAL, "minecraft:tnt_minecart");
+                act(s, b, "stop");
+                act(s, b, "hotbar " + HEAL);
+                w.setBlockState(feet, Blocks.RAIL.getDefaultState());
+                run(s, String.format(Locale.ROOT, "execute in %s run summon minecraft:tnt_minecart %.2f %.2f %.2f {fuse:20}",
+                    w.getRegistryKey().getValue(), feet.getX() + 0.5, feet.getY() + 0.1, feet.getZ() + 0.5));
+                act(s, b, "move backward");
+                act(s, b, "jump once");
+                b.moving = false;
+                b.strafe = "";
+                b.busy = 18;
+                b.carts--;
+                b.cartCd = 200;
+                return true;
+            }
+        }
+        if (dist < 3.5 && b.webCd <= 0 && RANDOM.nextInt(20) == 0) {
+            BlockPos feet = target.getBlockPos();
+            if (w.getBlockState(feet).isAir()) {
+                look(bot, target);
+                act(s, b, "stop");
+                b.moving = false;
+                b.strafe = "";
+                act(s, b, "hotbar " + WEB);
+                w.setBlockState(feet, Blocks.COBWEB.getDefaultState());
+                b.busy = 5;
+                b.webCd = 240;
+                return true;
+            }
+        }
+        if (hasMace(b.type) && b.windCd <= 0 && bot.isOnGround() && dist < 4) {
+            // launch up; the mace swap happens on the way down
+            act(s, b, "hotbar " + WIND);
+            act(s, b, "look down");
+            act(s, b, "use once");
+            act(s, b, "jump once");
+            b.busy = 4;
+            b.windCd = b.type == Type.MACE ? 70 : 220;
+            return true;
+        }
+        return false;
     }
 
     private static void use(MinecraftServer s, Bot b, int slot, String look, int busy) {

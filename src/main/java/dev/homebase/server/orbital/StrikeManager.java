@@ -5,6 +5,7 @@ import net.minecraft.entity.SpawnReason;
 import net.minecraft.entity.TntEntity;
 import net.minecraft.entity.projectile.WitherSkullEntity;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
@@ -27,6 +28,14 @@ public final class StrikeManager {
     private record Pending(ServerWorld world, Vec3d pos, RodType type, int[] left) {}
     private static final List<Pending> PENDING = new ArrayList<>();
 
+    // ripple pattern: concentric rings of dots, dropped one ring after another from the centre outwards
+    private static final int RINGS = 8, RING_GAP = 3, DROP_HEIGHT = 28;
+    private static final class Ripple {
+        final ServerWorld world; final Vec3d at; final boolean pearls; int age;
+        Ripple(ServerWorld world, Vec3d at, boolean pearls) { this.world = world; this.at = at; this.pearls = pearls; }
+    }
+    private static final List<Ripple> RIPPLES = new ArrayList<>();
+
     private StrikeManager() {}
 
     public static void schedule(ServerWorld w, Vec3d pos, RodType type, int delay) {
@@ -36,14 +45,17 @@ public final class StrikeManager {
     }
 
     public static void tick() {
+        RIPPLES.removeIf(StrikeManager::tickRipple);
         Iterator<Pending> it = PENDING.iterator();
         while (it.hasNext()) {
             Pending p = it.next();
             if (--p.left()[0] > 0) continue;
             it.remove();
             switch (p.type()) {
-                case NUKE -> nuke(p.world(), p.pos());
+                case NUKE -> RIPPLES.add(new Ripple(p.world(), p.pos(), false));
+                case NULL_PEARL_CANNON -> RIPPLES.add(new Ripple(p.world(), p.pos(), true));
                 case STAB -> stab(p.world(), p.pos());
+                case RAILGUN -> railgun(p.world(), p.pos());
                 case WITHER -> wither(p.world(), p.pos());
                 default -> {}
             }
@@ -61,7 +73,48 @@ public final class StrikeManager {
         w.spawnEntity(t);
     }
 
-    private static void nuke(ServerWorld w, Vec3d c) {
+    /** One ring every few ticks. TNT for the Nuke, ender pearls for the Null Ender Pearl Cannon. */
+    private static boolean tickRipple(Ripple r) {
+        if (r.age % RING_GAP == 0) {
+            int ring = r.age / RING_GAP;
+            if (ring >= RINGS) return true;
+            double rad = 3.0 * (ring + 1);
+            int n = (int) (rad * 2);
+            double offset = ring * 0.37; // each ring is turned a little, like the picture
+            for (int i = 0; i < n; i++) {
+                double a = offset + Math.PI * 2 * i / n;
+                double x = r.at.x + Math.cos(a) * rad, z = r.at.z + Math.sin(a) * rad;
+                r.world.spawnParticles(ParticleTypes.END_ROD, x, r.at.y + 0.3, z, 1, 0, 0, 0, 0);
+                if (r.pearls) pearl(r.world, x, r.at.y + DROP_HEIGHT, z);
+                else tnt(r.world, x, r.at.y + DROP_HEIGHT, z, 45);
+            }
+        }
+        r.age++;
+        return false;
+    }
+
+    /** One arrow from far above the hook, extremely fast and with huge damage. */
+    private static void railgun(ServerWorld w, Vec3d c) {
+        Entity e = EntityType.ARROW.create(w, SpawnReason.TRIGGERED);
+        if (!(e instanceof PersistentProjectileEntity arrow)) return;
+        arrow.refreshPositionAndAngles(c.x, c.y + 70, c.z, 0, 90);
+        arrow.setVelocity(0, -7.0, 0);
+        arrow.setDamage(1000);
+        arrow.setCritical(true);
+        arrow.pickupType = PersistentProjectileEntity.PickupPermission.DISALLOWED;
+        w.spawnEntity(arrow);
+        w.playSound(null, BlockPos.ofFloored(c), SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, SoundCategory.HOSTILE, 4f, 1.6f);
+    }
+
+    private static void pearl(ServerWorld w, double x, double y, double z) {
+        Entity e = EntityType.ENDER_PEARL.create(w, SpawnReason.TRIGGERED);
+        if (e == null) return;
+        e.refreshPositionAndAngles(x, y, z, 0, 0);
+        e.setVelocity(0, -1.5, 0);
+        w.spawnEntity(e); // no owner, so it teleports nobody
+    }
+
+    private static void nukeOld(ServerWorld w, Vec3d c) {
         for (int layer = 0; layer < NUKE_LAYERS; layer++)
             for (int dx = -NUKE_RADIUS; dx <= NUKE_RADIUS; dx++)
                 for (int dz = -NUKE_RADIUS; dz <= NUKE_RADIUS; dz++)

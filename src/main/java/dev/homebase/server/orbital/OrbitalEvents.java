@@ -43,8 +43,7 @@ public final class OrbitalEvents {
                 return ActionResult.SUCCESS;
             }
             hook.discard();
-            stack.decrement(1); // single-use rod breaks
-            sw.playSound(null, sp.getBlockPos(), SoundEvents.ENTITY_ITEM_BREAK.value(), SoundCategory.PLAYERS, 1f, 1f);
+            // the rods are reusable: no cooldown, nothing is consumed
             StrikeManager.schedule(sw, at, type, StrikeManager.DELAY_TICKS);
             return ActionResult.SUCCESS;
         });

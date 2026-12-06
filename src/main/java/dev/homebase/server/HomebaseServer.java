@@ -53,6 +53,7 @@ public class HomebaseServer implements ModInitializer {
         BotManager.register();
         AbilityEvents.register();
         StrengthManager.register();
+        dev.homebase.server.features.ServerFeatures.register();
 
         // Singleplayer / LAN: the first player to join the integrated server is the host, so they become owner.
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
@@ -137,8 +138,9 @@ public class HomebaseServer implements ModInitializer {
     }
 
     private static int give(ServerCommandSource src, ServerPlayerEntity target, List<ItemStack> stacks) {
-        for (ItemStack st : stacks) target.giveItemStack(st);
+        // read the name first: giving a stack empties it, and an empty stack is called "Air"
         String what = stacks.size() == 1 ? "a " + stacks.get(0).getName().getString() : stacks.size() + " items";
+        for (ItemStack st : stacks) target.giveItemStack(st);
         src.sendFeedback(() -> BotManager.msg("Gave " + target.getNameForScoreboard() + " " + what + "."), true);
         return stacks.size();
     }
