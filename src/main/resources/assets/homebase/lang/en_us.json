@@ -2,6 +2,6 @@
   "key.homebase.open": "Open Homebase GUI",
   "key.homebase.null_buff": "Null: pot me (hold Totem Of Null)",
   "key.homebase.null_mend": "Null: mend my armor",
-  "key.homebase.null_formation": "Null: formation on/off",
-  "key.homebase.null_turtle": "Null: Turtle Master (Totem Of Null in offhand)"
+  "key.homebase.null_turtle": "Null: Turtle Master (Totem Of Null in offhand)",
+  "key.homebase.null_calm": "Bots: calm (stop fighting, just walk around)"
 }

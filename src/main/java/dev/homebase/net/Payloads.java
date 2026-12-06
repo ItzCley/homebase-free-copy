@@ -23,7 +23,7 @@ public final class Payloads {
         PayloadTypeRegistry.playC2S().register(NullBuffC2S.ID, NullBuffC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(NullMendC2S.ID, NullMendC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(NullTurtleC2S.ID, NullTurtleC2S.CODEC);
-        PayloadTypeRegistry.playC2S().register(NullFormationC2S.ID, NullFormationC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(NullCalmC2S.ID, NullCalmC2S.CODEC);
         PayloadTypeRegistry.playS2C().register(HandshakeS2C.ID, HandshakeS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(ConfigSnapshotS2C.ID, ConfigSnapshotS2C.CODEC);
     }
@@ -68,10 +68,10 @@ public final class Payloads {
         @Override public Id<? extends CustomPayload> getId() { return ID; }
     }
 
-    /** The J keybind: turns the Null formation (the Nulls follow the sender in ranks) on or off. */
-    public record NullFormationC2S() implements CustomPayload {
-        public static final Id<NullFormationC2S> ID = id("null_formation_c2s");
-        public static final PacketCodec<RegistryByteBuf, NullFormationC2S> CODEC = PacketCodec.unit(new NullFormationC2S());
+    /** The K keybind: toggles "calm" for the sender's bots (they stop fighting and just walk around). */
+    public record NullCalmC2S() implements CustomPayload {
+        public static final Id<NullCalmC2S> ID = id("null_calm_c2s");
+        public static final PacketCodec<RegistryByteBuf, NullCalmC2S> CODEC = PacketCodec.unit(new NullCalmC2S());
         @Override public Id<? extends CustomPayload> getId() { return ID; }
     }
 

@@ -33,16 +33,25 @@ public final class NullTotem {
 
     public static void register() {
         ServerTickEvents.END_SERVER_TICK.register(NullTotem::tick);
-        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { SEEN.clear(); BUFF_USED.clear(); MEND_USED.clear(); TURTLE_USED.clear(); });
+        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { SEEN.clear(); BUFF_USED.clear(); MEND_USED.clear(); TURTLE_USED.clear(); CALM_USED.clear(); });
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullBuffC2S.ID, (payload, ctx) -> buff(ctx.player()));
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullMendC2S.ID, (payload, ctx) -> mend(ctx.player()));
-        ServerPlayNetworking.registerGlobalReceiver(Payloads.NullFormationC2S.ID, (payload, ctx) -> {
-            ServerPlayerEntity p = ctx.player();
-            MinecraftServer s = p.getEntityWorld().getServer();
-            if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
-            p.sendMessage(Text.literal(BotManager.toggleFormation(s, p)), true);
-        });
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullTurtleC2S.ID, (payload, ctx) -> turtle(ctx.player()));
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.NullCalmC2S.ID, (payload, ctx) -> calm(ctx.player()));
+    }
+
+    private static final Map<UUID, Integer> CALM_USED = new HashMap<>();
+
+    /** K keybind: toggles calm for the player's bots. No totem needed. */
+    private static void calm(ServerPlayerEntity p) {
+        MinecraftServer s = p.getEntityWorld().getServer();
+        if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
+        Integer last = CALM_USED.get(p.getUuid());
+        if (last != null && s.getTicks() - last < 10) return;
+        CALM_USED.put(p.getUuid(), s.getTicks());
+        boolean on = BotManager.toggleCalm(s, p);
+        p.sendMessage(Text.literal(on ? "Bots are calm: they stop fighting and just walk around. Press K again to let them fight."
+            : "Bots can fight again."), true);
     }
 
     private static final int BUFF_COOLDOWN_TICKS = 40;

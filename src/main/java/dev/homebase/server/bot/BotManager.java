@@ -74,6 +74,11 @@ public final class BotManager {
         int fState, fTick, rocketCd, passes, helpReact, mendRounds;
         double minDist;
         BlockPos water; ServerWorld waterWorld; int waterTicks;
+        // End Stone cover (Nulls): what this bot placed, so it can mine it again after the fight
+        final List<BlockPos> built = new ArrayList<>(); ServerWorld builtWorld;
+        int buildCd, mineCd, calmDown, cover; boolean fort, opening;
+        // the herald after the horn stays as a companion: flies around the owner, watches fights, chats
+        boolean companion, hornPending, restock; int restockCd, restockWait; Vec3d hornAt, hornDir; int cState, cTick, cFlyCd = 300, chatCd = 1200, chatLook; double cDir = 1;
         Bot(String name, String owner, Type type) {
             this.name = name; this.owner = owner; this.type = type;
             this.totems = switch (type) { case NAKED -> 0; case STACKED -> 6; case HARD, SLAYER -> 3; case NULL, MAFIA -> 0; default -> 2; };
@@ -98,6 +103,8 @@ public final class BotManager {
 
     static void markDied(String name) { DIED.add(name); }
     private static final List<Task> TASKS = new ArrayList<>();
+    /** Owners who pressed K: all of their bots stop fighting and just walk around. */
+    private static final Set<String> CALM = new HashSet<>();
     private static final List<Gate> GATES = new ArrayList<>();
     private static final Random RANDOM = new Random();
     // gray banner with: masoned, base gradient, gradient, bend, white roundel, indented bordure
@@ -118,8 +125,10 @@ public final class BotManager {
         // Nulls step out of portals: no "joined the game" / "left the game" in chat for them
         net.fabricmc.fabric.api.message.v1.ServerMessageEvents.ALLOW_GAME_MESSAGE.register((server, message, overlay) -> !isNullJoinOrLeave(message));
         // take the temporary portals down before the world saves
-        ServerLifecycleEvents.SERVER_STOPPING.register(s -> closeAllGates());
-        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { BOTS.clear(); HELPER.clear(); TASKS.clear(); DIED.clear(); });
+        ServerLifecycleEvents.SERVER_STOPPING.register(s -> { BOTS.values().forEach(BotManager::dropBuilt); closeAllGates(); });
+        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { BOTS.clear(); HELPER.clear(); TASKS.clear(); DIED.clear(); CALM.clear(); });
+        // the herald answers when his owner talks in chat
+        net.fabricmc.fabric.api.message.v1.ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> onChat(sender, message.getSignedContent()));
     }
 
     private static boolean isNullJoinOrLeave(Text message) {
@@ -178,7 +187,15 @@ public final class BotManager {
         LiteralArgumentBuilder<ServerCommandSource> wraith = CommandManager.literal("wraith").executes(c -> spawnWraith(c.getSource(), false));
         wraith.then(CommandManager.literal("null").executes(c -> spawnWraith(c.getSource(), true)));
         spawn.then(wraith);
+        // /bot spawn herald: the horn's herald as a companion (stays near you, flies with an elytra, watches fights, chats)
+        spawn.then(CommandManager.literal("herald").executes(c -> spawnHerald(c.getSource())));
         bot.then(spawn);
+        // /bot calm: same as pressing K
+        bot.then(CommandManager.literal("calm").executes(c -> {
+            ServerPlayerEntity p = c.getSource().getPlayerOrThrow();
+            boolean on = toggleCalm(c.getSource().getServer(), p);
+            say(c.getSource(), on ? "Bots are calm: they stop fighting and just walk around." : "Bots can fight again.");
+            return 1; }));
 
         for (Mode m : Mode.values()) bot.then(CommandManager.literal(m.name().toLowerCase(Locale.ROOT)).executes(c -> {
             int n = setMode(c.getSource().getServer(), m, null);
@@ -206,6 +223,40 @@ public final class BotManager {
         BOTS.put(b.name, b);
         summon(srv, (ServerWorld) p.getEntityWorld(), new Vec3d(p.getX(), p.getY(), p.getZ()), b.name);
         return 1;
+    }
+
+    private static int spawnHerald(ServerCommandSource src) {
+        ServerPlayerEntity p = src.getPlayer();
+        if (p == null) return 0;
+        MinecraftServer srv = src.getServer();
+        if (BOTS.containsKey(HERALD_NAME) || srv.getPlayerManager().getPlayer(HERALD_NAME) != null) { say(src, "He is already here."); return 0; }
+        Bot b = new Bot(HERALD_NAME, p.getNameForScoreboard(), Type.NULL);
+        b.herald = true;
+        b.companion = true;
+        b.mode = Mode.STOP;
+        b.hornWait = 0;
+        b.life = -1;
+        b.cFlyCd = 200;
+        BOTS.put(b.name, b);
+        Vec3d f = cardinal(p.getYaw());
+        summon(srv, (ServerWorld) p.getEntityWorld(), new Vec3d(p.getX(), p.getY(), p.getZ()).add(f.multiply(2)), b.name);
+        return 1;
+    }
+
+    /** K: every bot of this owner stops fighting and just walks around (Nulls walk around the owner). Press again to undo. */
+    public static boolean toggleCalm(MinecraftServer s, ServerPlayerEntity owner) {
+        String key = owner.getNameForScoreboard();
+        boolean on = CALM.add(key);
+        if (!on) CALM.remove(key);
+        if (on) for (Bot b : BOTS.values()) {
+            if (b.herald || !b.owner.equals(key)) continue;
+            b.moving = false; b.busy = 0; b.swapBack = 0; b.resprint = 0; b.critWait = 0; b.strafe = "";
+            b.guarding = false; b.airGuard = false; b.lock = null; b.stun = 0; b.dodgeTicks = 0; b.wanderTo = null; b.walking = false;
+            if (!b.joined) continue;
+            act(s, b, "stop");
+            act(s, b, "hotbar " + WEAPON);
+        }
+        return on;
     }
 
     private static int spawnMafia(ServerCommandSource src, int rank) {
@@ -318,6 +369,12 @@ public final class BotManager {
         if (p == null) return;
         Vec3d f = cardinal(p.getYaw());
         Vec3d at = new Vec3d(p.getX(), p.getY(), p.getZ()).subtract(f.multiply(4));
+        Bot present = BOTS.get(HERALD_NAME);
+        if (present != null && present.companion) { // he is already here: no portal for him, he just blows the horn again
+            present.hornPending = true;
+            present.hornAt = at; present.hornDir = f;
+            return;
+        }
         Vec3d door = openGate(w, at, f, 300);
         later(30, () -> {
             MinecraftServer s = w.getServer();
@@ -328,7 +385,7 @@ public final class BotManager {
             b.forward = f;
             b.portal = door;
             b.stepOut = 16;
-            b.life = 400;
+            b.life = -1;
             BOTS.put(b.name, b);
             summon(s, w, door, b.name);
         });
@@ -515,7 +572,7 @@ public final class BotManager {
         }
         if (b.helpReact > 0) { b.helpReact--; return true; } // notices a moment later, like a player would
         boolean water = b.help.equals("water");
-        if (++b.helpTime > (b.help.equals("mend") ? 400 : 200) || water && !inCobweb(w, owner)) { // took too long, or the owner is free already
+        if (++b.helpTime > (b.help.equals("mend") ? 1200 : 200) || water && !inCobweb(w, owner)) { // took too long, or the owner is free already
             b.help = "";
             HELPER.remove(b.owner);
             b.helpCd = 40;
@@ -544,7 +601,8 @@ public final class BotManager {
             w.playSound(null, bot.getX(), bot.getY(), bot.getZ(), net.minecraft.sound.SoundEvents.ENTITY_EXPERIENCE_BOTTLE_THROW, net.minecraft.sound.SoundCategory.PLAYERS, 0.5f, 0.4f);
             bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
             b.helpWait = 6;
-            if (++b.mendRounds < 10 && armorFraction(owner) < 0.95f) return true;
+            if (++b.mendRounds < 80 && armorFraction(owner) < 0.99f) return true; // bottles until it is really full ...
+            repairArmor(owner);                                                   // ... and the last scraps are topped up
             b.mendRounds = 0;
             b.help = "";
             HELPER.remove(b.owner);
@@ -660,8 +718,8 @@ public final class BotManager {
         ServerPlayerEntity enemy = nearestEnemy(s, b, bot, w);
         double ed = enemy == null ? 999 : Math.sqrt(bot.squaredDistanceTo(enemy));
         if (b.mendTicks > 0 || b.mendWait > 0) {
-            if (ed < 8) { // a player is here: fight, the armour check starts again after a short while
-                b.mendTicks = 0; b.mendWait = 0; b.mendCd = 100;
+            if (ed < 8 && !CALM.contains(b.owner)) { // a player is here: fight, the armour check starts again after a short while
+                b.mendTicks = 0; b.mendWait = 0; b.mendCd = 100; b.mendRounds = 0;
                 act(s, b, "stop"); act(s, b, "hotbar " + WEAPON);
                 b.moving = false;
                 return false;
@@ -677,9 +735,10 @@ public final class BotManager {
                 act(s, b, "use once");
             }
             if (--b.mendTicks == 0) {
-                // nothing is repaired by magic: only the bottles do it, so keep throwing until the armour is mostly repaired
-                if (armorFraction(bot) < 0.9f && ++b.mendRounds < 10) b.mendTicks = 50;
+                // keep throwing bottles until every piece is full (the last scraps are topped up)
+                if (armorFraction(bot) < 0.99f && ++b.mendRounds < 40) b.mendTicks = 50;
                 else {
+                    repairArmor(bot);
                     b.mendRounds = 0;
                     act(s, b, "hotbar " + WEAPON);
                     b.mendCd = 60;
@@ -687,11 +746,13 @@ public final class BotManager {
             }
             return true;
         }
-        if (b.mendCd > 0 || armorFraction(bot) > 0.35f) return false;
+        // nobody around (or K was pressed): mend in place until everything is full; in a fight only when it gets really low
+        boolean quiet = enemy == null || ed > 24 || CALM.contains(b.owner);
+        if (b.mendCd > 0 || armorFraction(bot) > (quiet ? 0.97f : 0.35f)) return false;
         act(s, b, "stop");
         b.moving = false;
         b.strafe = "";
-        if (enemy != null && ed < 16) {
+        if (!quiet && enemy != null && ed < 16) {
             Vec3d away = new Vec3d(bot.getX() - enemy.getX(), 0, bot.getZ() - enemy.getZ());
             away = away.lengthSquared() < 0.01 ? new Vec3d(1, 0, 0) : away.normalize();
             hotbar(s, b, PEARL, "minecraft:ender_pearl 1");
@@ -886,7 +947,7 @@ public final class BotManager {
         if (b.chorus <= 0 || b.chorusCd > 0 || dist > 6 || b.mode != Mode.ATTACK) return false;
         boolean noWayOut = health <= 8 && b.heals <= 0 && b.windCd > 0 && b.pearlCd > 0;
         boolean outnumbered = health <= 12 && enemiesNear(s, b, bot, w, 5) >= 2;
-        boolean walledIn = solidSides(w, bot) >= 5;
+        boolean walledIn = b.type != Type.NULL && solidSides(w, bot) >= 5; // a Null's own End Stone does not count
         if (!noWayOut && !outnumbered && !walledIn) return false;
         act(s, b, "stop");
         b.moving = false;
@@ -908,8 +969,9 @@ public final class BotManager {
 
     public static int clear(MinecraftServer s) {
         int n = BOTS.size();
-        for (Bot b : BOTS.values()) { act(s, b, "kill"); removeWater(b); }
+        for (Bot b : BOTS.values()) { act(s, b, "kill"); removeWater(b); dropBuilt(b); }
         BOTS.clear();
+        CALM.clear();
         TASKS.clear();
         closeAllGates();
         return n;
@@ -936,6 +998,7 @@ public final class BotManager {
             String[][] set = {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}};
             for (String[] a : set) slot(s, b, "armor." + a[0], "minecraft:netherite_" + a[1] + "[enchantments=" + armorEnchants(a[0]) + "," + nullTrim(a[0], true) + "]");
             hotbar(s, b, WEAPON, "minecraft:goat_horn[instrument=\"minecraft:dream_goat_horn\"]");
+            hotbar(s, b, ROCKET, ROCKETS); // for his elytra flights
             act(s, b, "hotbar " + WEAPON);
             return;
         }
@@ -1040,7 +1103,6 @@ public final class BotManager {
     private static void tick(MinecraftServer s) {
         BotPlayer.flushLeaving(s);
         tickEvents();
-        rebuildFormation();
         Iterator<Bot> it = BOTS.values().iterator();
         while (it.hasNext()) {
             Bot b = it.next();
@@ -1049,7 +1111,7 @@ public final class BotManager {
             ServerPlayerEntity p = s.getPlayerManager().getPlayer(b.name);
             if (p == null) {
                 // still joining, or died / left
-                if (b.joined || b.age > 600) { removeWater(b); DIED.remove(b.name); it.remove(); }
+                if (b.joined || b.age > 600) { removeWater(b); dropBuilt(b); DIED.remove(b.name); it.remove(); }
                 continue;
             }
             if (!b.joined) {
@@ -1065,7 +1127,7 @@ public final class BotManager {
                 if (owner != null && !b.herald && b.type != Type.NULL) owner.sendMessage(msg(b.name + " (" + b.type.id() + (b.type == Type.NULL ? ", on your side" : ", hostile") + ") is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
                 continue;
             }
-            if (b.life > 0 && --b.life == 0) { act(s, b, "kill"); removeWater(b); it.remove(); continue; }
+            if (b.life > 0 && --b.life == 0) { act(s, b, "kill"); removeWater(b); dropBuilt(b); it.remove(); continue; }
             // the skin is applied by the SkinRestorer mod, a moment after the Null has joined
             if (b.skinWait > 0 && --b.skinWait == 0) {
                 if (s.getCommandManager().getDispatcher().getRoot().getChild("skin") != null) {
@@ -1096,14 +1158,13 @@ public final class BotManager {
                         later(40, () -> nullsArrive(w, here, f, owner));
                         b.leaveWait = 110; // the Nulls are out after about 90 ticks, then he goes back into the portal
                     }
-                } else if (b.returning && b.portal != null) {
-                    double dx = b.portal.x - p.getX(), dz = b.portal.z - p.getZ();
-                    if (dx * dx + dz * dz < 0.6 * 0.6) { act(s, b, "kill"); removeWater(b); it.remove(); continue; }
-                    float yaw = (float) (Math.atan2(-dx, dz) * 180.0 / Math.PI);
-                    p.setYaw(yaw); p.setHeadYaw(yaw); p.setPitch(0f);
-                    act(s, b, "move forward");
+                } else if (b.companion) {
+                    companion(s, b, p);
                 } else if (b.leaveWait > 0 && --b.leaveWait == 0) {
-                    b.returning = true;
+                    b.companion = true; // he does not walk back into the portal any more: he stays with his owner
+                    b.cFlyCd = 200 + RANDOM.nextInt(200);
+                    act(s, b, "stop");
+                    act(s, b, "hotbar " + WEAPON);
                 }
                 continue;
             }
@@ -1113,7 +1174,7 @@ public final class BotManager {
 
     private static void think(MinecraftServer s, Bot b, ServerPlayerEntity bot) {
         b.cartCd--; b.flyCd--; b.invisCd--;
-        b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--; b.ownerPotCd--; b.turtleCd--; b.mendCd--; b.selfPotCd--; b.chorusCd--; b.dodgeCd--; b.helpCd--;
+        b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--; b.ownerPotCd--; b.turtleCd--; b.mendCd--; b.selfPotCd--; b.chorusCd--; b.dodgeCd--; b.helpCd--; b.buildCd--; b.mineCd--;
         // after an attribute swap, go back to the sword
         if (b.swapBack > 0 && --b.swapBack == 0 && b.busy <= 0) act(s, b, "hotbar " + WEAPON);
         // sprint reset (w-tap) finishes here
@@ -1138,6 +1199,9 @@ public final class BotManager {
         // low armour: pearl away and mend; self potions (every bot pots itself)
         if (mendTick(s, b, bot, w)) return;
         if (selfPot(s, b, bot, w)) return;
+
+        // K pressed: no fighting, just walk around (armour mending and potions above still happen)
+        if (CALM.contains(b.owner)) { calmTick(s, b, bot, w); return; }
 
         // jump reset: jump the moment a hit lands, to take less knockback
         float now = bot.getHealth();
@@ -1168,8 +1232,6 @@ public final class BotManager {
             b.busy = 10;
             return;
         }
-
-        if (b.type == Type.NULL && !b.herald && FORMATION.contains(b.owner) && formation(s, b, bot, w)) return;
 
         switch (b.mode) {
             case STOP, SHIELD -> { if (b.mode == Mode.SHIELD && b.age % 20 == 0) act(s, b, "use continuous"); }
@@ -1213,6 +1275,7 @@ public final class BotManager {
                 if (isOwner && b.type == Type.NULL) continue; // a Null never fights its owner
                 if (p.isCreative() && !isOwner) continue;      // the owner stays a target even in creative
                 Bot other = BOTS.get(n);
+                if (other != null && other.herald) continue; // nobody attacks the herald
                 if (other != null) {
                     // bots fight the Nulls, and the Nulls fight them
                     boolean enemy = !other.herald && !b.herald && (b.type == Type.NULL) != (other.type == Type.NULL);
@@ -1221,16 +1284,13 @@ public final class BotManager {
                 double d = bot.squaredDistanceTo(p);
                 if (d < best) { best = d; target = p; }
             }
-            // a Null goes after whoever hit its owner (or whoever the owner is fighting), even without the Totem Of Null
-            if (b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive()) {
-                ServerPlayerEntity ot = dogTarget(owner, bot);
-                if (ot != null) { target = ot; best = bot.squaredDistanceTo(ot); }
-            }
             // a different player hit us: turn on them instead of staying on the nearest one
             if (attacker != null) { target = attacker; best = bot.squaredDistanceTo(attacker); }
         }
         if (target == null) {
             if (b.flyTicks > 0) endFlight(s, b);
+            b.cover = 0; b.fort = false; b.opening = false;
+            if (b.type == Type.NULL && mineBuilt(s, b, bot, w, false)) return; // the fight is over: mine the End Stone again
             idle(s, b, bot, w, owner); // nothing to do: stroll around (a Null walks around its owner)
             return;
         }
@@ -1280,6 +1340,7 @@ public final class BotManager {
             b.appleCd = 600;
             return;
         }
+        if (b.type == Type.NULL) { b.calmDown = 25; if (buildCover(s, b, bot, w, target, dist, health)) return; }
         if (b.type != Type.NAKED && b.type != Type.MAFIA && useSupplies(s, b, bot, w, target, dist, health)) { b.critWait = 0; return; }
 
         // a mace player is dropping on us: leave the landing spot (his smash misses, then we hit back) instead of standing under him
@@ -1378,6 +1439,386 @@ public final class BotManager {
         b.resprint = 2 + RANDOM.nextInt(2);
     }
 
+
+    // ---------- K: calm ----------
+
+    /** K was pressed: no fighting, the bot just walks around (a Null walks around its owner) and mines its End Stone. */
+    private static void calmTick(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w) {
+        if (b.flyTicks > 0) { // never take the elytra off in mid-air: glide down gently first
+            if (bot.isOnGround() || bot.isTouchingWater() || ++b.fTick > 400) endFlight(s, b);
+            else {
+                Vec3d dir = bot.getRotationVec(1f);
+                smoothLook(bot, new Vec3d(bot.getX() + dir.x * 20, bot.getEyeY() - 7, bot.getZ() + dir.z * 20), 6f);
+                return;
+            }
+        }
+        if (b.guarding || b.airGuard) {
+            act(s, b, "stop");
+            b.guarding = false; b.airGuard = false; b.moving = false; b.strafe = "";
+        }
+        b.lock = null; b.critWait = 0; b.stun = 0; b.dodgeTicks = 0; b.cover = 0; b.fort = false; b.opening = false;
+        b.calmDown = 0;
+        if (b.type == Type.NULL && mineBuilt(s, b, bot, w, false)) return;
+        idle(s, b, bot, w, s.getPlayerManager().getPlayer(b.owner));
+    }
+
+    // ---------- Null: End Stone cover ----------
+
+    private static final int MAX_BUILT = 36;
+
+    private static boolean placeEnd(ServerWorld w, Bot b, BlockPos pos) {
+        if (b.built.size() >= MAX_BUILT || w.isOutOfHeightLimit(pos)) return false;
+        if (!w.getBlockState(pos).isAir() || !w.getFluidState(pos).isEmpty() || w.getBlockEntity(pos) != null) return false;
+        if (!w.getOtherEntities(null, new net.minecraft.util.math.Box(pos), e -> !e.isSpectator()).isEmpty()) return false; // somebody stands there
+        w.setBlockState(pos, Blocks.END_STONE.getDefaultState());
+        b.built.add(pos.toImmutable());
+        b.builtWorld = w;
+        w.playSound(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+            net.minecraft.sound.SoundEvents.BLOCK_STONE_PLACE, net.minecraft.sound.SoundCategory.BLOCKS, 1f, 0.8f);
+        return true;
+    }
+
+    /**
+     * A Null builds with End Stone. At 5 hearts or less it walls itself in (4 sides, 2 high, roof) and heals; while a target is
+     * 5 to 16 blocks away it sometimes puts a 3 wide, 2 high wall in front of itself and waits behind it for a moment.
+     * Afterwards it opens the cover again (only what it can reach) and keeps fighting. Returns true if it used this tick.
+     */
+    private static boolean buildCover(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w, ServerPlayerEntity target, double dist, float health) {
+        if (!b.built.isEmpty() && b.builtWorld != w) dropBuilt(b);
+        if (b.cover > 0) { // waiting behind the cover: heal, look at the target
+            b.cover--;
+            chase(s, b, false);
+            b.strafe = "";
+            smoothLook(bot, new Vec3d(target.getX(), target.getEyeY(), target.getZ()), 20f);
+            if (b.cover == 0 || b.fort && health >= 16) { b.cover = 0; b.opening = true; }
+            else { useSupplies(s, b, bot, w, target, dist, health); return true; }
+        }
+        if (b.opening) { // open the cover up again
+            if (mineBuilt(s, b, bot, w, true)) return true;
+            b.opening = false; b.fort = false; b.buildCd = 100;
+            return false;
+        }
+        if (b.buildCd > 0 || !bot.isOnGround()) return false;
+        if (health <= 10 && dist < 14 && !b.fort) { // fort
+            BlockPos feet = bot.getBlockPos();
+            int n = 0;
+            for (int h = 0; h <= 1; h++)
+                for (Direction d : Direction.Type.HORIZONTAL)
+                    if (placeEnd(w, b, feet.up(h).offset(d))) n++;
+            if (placeEnd(w, b, feet.up(2))) n++;
+            if (n > 0) {
+                b.fort = true; b.cover = 160; b.buildCd = 60;
+                act(s, b, "stop"); b.moving = false; b.strafe = "";
+                bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+                b.busy = 6;
+                return true;
+            }
+        }
+        if (dist >= 5 && dist <= 16 && health > 10 && RANDOM.nextInt(25) == 0) { // wall between us and the target
+            Direction dir = Direction.getFacing(target.getX() - bot.getX(), 0, target.getZ() - bot.getZ());
+            BlockPos c = bot.getBlockPos().offset(dir, 2);
+            if (w.getBlockState(c.down()).isAir()) return false; // no floating walls
+            Direction side = dir.rotateYClockwise();
+            int n = 0;
+            for (int i = -1; i <= 1; i++) for (int h = 0; h <= 1; h++) if (placeEnd(w, b, c.offset(side, i).up(h))) n++;
+            if (n > 0) {
+                b.cover = 50 + RANDOM.nextInt(40); b.buildCd = 140;
+                act(s, b, "stop"); b.moving = false; b.strafe = "";
+                bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+                b.busy = 5;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Mines the End Stone this bot placed: walks to the nearest block, looks at it and breaks it, one block every few ticks.
+     * {@code reachOnly}: only what is within reach, without walking (used to open a wall in the middle of a fight).
+     * Returns true while it is busy with that.
+     */
+    private static boolean mineBuilt(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w, boolean reachOnly) {
+        if (b.built.isEmpty()) return false;
+        if (b.builtWorld != w) { dropBuilt(b); return false; }
+        if (!reachOnly && b.calmDown > 0) { b.calmDown--; return false; } // a short moment after the fight
+        b.built.removeIf(q -> !w.getBlockState(q).isOf(Blocks.END_STONE));
+        if (b.built.isEmpty()) return false;
+        Vec3d eye = bot.getEyePos();
+        BlockPos near = null;
+        double bd = Double.MAX_VALUE;
+        for (BlockPos q : b.built) {
+            double d = eye.squaredDistanceTo(Vec3d.ofCenter(q));
+            if (d < bd) { bd = d; near = q; }
+        }
+        if (bd > 4.4 * 4.4) {
+            if (reachOnly) return false;
+            smoothLook(bot, Vec3d.ofCenter(near), 20f);
+            chase(s, b, true);
+            hop(s, b, bot, bd > 36);
+            if (bot.horizontalCollision && bot.isOnGround()) act(s, b, "jump once");
+            return true;
+        }
+        chase(s, b, false);
+        smoothLook(bot, Vec3d.ofCenter(near), 35f);
+        if (b.mineCd > 0) return true;
+        w.breakBlock(near, false); // vanilla break effect and sound, nothing drops
+        bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+        b.built.remove(near);
+        b.mineCd = 3 + RANDOM.nextInt(3);
+        return true;
+    }
+
+    /** The bot is gone (died, cleared, server stopping): its End Stone goes with it. */
+    private static void dropBuilt(Bot b) {
+        if (b.builtWorld != null)
+            for (BlockPos q : b.built)
+                if (b.builtWorld.getBlockState(q).isOf(Blocks.END_STONE)) b.builtWorld.setBlockState(q, Blocks.AIR.getDefaultState());
+        b.built.clear();
+        b.builtWorld = null;
+        b.cover = 0; b.fort = false; b.opening = false;
+    }
+
+    // ---------- the herald as a companion ----------
+
+    private static final String[] CHAT_IDLE = {
+        "Quiet around here.", "Still with you.", "Say the word and I will blow the horn again.",
+        "Keep your armor topped up. H is there for a reason.", "I could use some action, honestly.",
+        "The Nulls have things under control.", "Nice spot. I would build here." };
+    private static final String[] CHAT_BATTLE = {
+        "I have eyes on it.", "Watch your left.", "Looking good out there.", "Do not get cocky.",
+        "Let them come to you.", "Keep your armor up, you can mend between rounds." };
+    private static final String[] CHAT_SKY = {
+        "The view from up here is great.", "Everything looks small from up here.", "Flying never gets old." };
+
+    private static String pickLine(String[] lines) { return lines[RANDOM.nextInt(lines.length)]; }
+
+    private static void chat(MinecraftServer s, ServerPlayerEntity bot, String text) {
+        s.getPlayerManager().broadcast(Text.translatable("chat.type.text", bot.getDisplayName(), Text.literal(text)), false);
+    }
+
+    /** The herald answers his owner in chat: always when addressed, otherwise now and then. */
+    private static void onChat(ServerPlayerEntity sender, String text) {
+        Bot h = BOTS.get(HERALD_NAME);
+        if (h == null || !h.companion || sender == null || text == null || !h.owner.equals(sender.getNameForScoreboard())) return;
+        MinecraftServer s = sender.getEntityWorld().getServer();
+        if (s == null) return;
+        ServerPlayerEntity hp = s.getPlayerManager().getPlayer(HERALD_NAME);
+        if (hp == null || hp.getEntityWorld() != sender.getEntityWorld() || hp.squaredDistanceTo(sender) > 64 * 64) return;
+        String m = text.toLowerCase(Locale.ROOT);
+        if (m.contains("restock") || m.contains("re-stock") || m.contains("resupply") || m.contains("refill") || m.contains("supplies")) {
+            later(20 + RANDOM.nextInt(20), () -> {
+                ServerPlayerEntity again = s.getPlayerManager().getPlayer(HERALD_NAME);
+                if (again == null) return;
+                if (h.restock) return;
+                if (h.restockCd > 0) { chat(s, again, "Give me a moment, I just restocked you."); return; }
+                h.restock = true; h.restockWait = 0; h.chatLook = 0;
+                chat(s, again, "On my way.");
+            });
+            return;
+        }
+        boolean called = m.contains("commander") || m.contains(HERALD_NAME);
+        if (!called && RANDOM.nextInt(100) >= 70) return;
+        String reply = replyTo(m);
+        later(25 + RANDOM.nextInt(40), () -> {
+            ServerPlayerEntity again = s.getPlayerManager().getPlayer(HERALD_NAME);
+            if (again == null) return;
+            chat(s, again, reply);
+            h.chatLook = 80;
+            h.chatCd = 1200 + RANDOM.nextInt(1800);
+        });
+    }
+
+    /** One shulker slot: "slot, item id, count, components" (components may be empty). */
+    private static String shulkerSlot(int slot, String id, int count, String components) {
+        return "{slot:" + slot + ",item:{id:\"" + id + "\",count:" + count + (components.isEmpty() ? "" : ",components:{" + components + "}") + "}}";
+    }
+
+    /**
+     * Gives the owner a shulker box with a full restock: netherite armor (flow trim, quartz; the chestplate has the snout trim in quartz)
+     * and the supplies. It is always a fresh, full kit. Returns what was handed over.
+     */
+    private static String restockOwner(MinecraftServer s, ServerPlayerEntity owner) {
+        List<String> slots = new ArrayList<>();
+        int n = 0;
+        String[][] armor = {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}};
+        for (String[] a : armor) {
+            String pattern = a[0].equals("chest") ? "snout" : "flow";
+            slots.add(shulkerSlot(n++, "minecraft:netherite_" + a[1], 1,
+                "\"minecraft:enchantments\":" + armorEnchants(a[0]) + ",\"minecraft:trim\":{pattern:\"minecraft:" + pattern + "\",material:\"minecraft:quartz\"}"));
+        }
+        slots.add(shulkerSlot(n++, "minecraft:golden_apple", 16, ""));
+        slots.add(shulkerSlot(n++, "minecraft:ender_pearl", 16, ""));
+        slots.add(shulkerSlot(n++, "minecraft:experience_bottle", 32, ""));
+        slots.add(shulkerSlot(n++, "minecraft:firework_rocket", 32, "\"minecraft:fireworks\":{flight_duration:3}"));
+        for (int i = 0; i < 6; i++) // potions do not stack
+            slots.add(shulkerSlot(n++, "minecraft:splash_potion", 1, "\"minecraft:potion_contents\":{potion:\"minecraft:strong_healing\"}"));
+        run(s, "give " + owner.getNameForScoreboard() + " minecraft:shulker_box[container=[" + String.join(",", slots) + "]] 1");
+        return "a shulker box with armor, 16 golden apples, 16 ender pearls, 6 healing potions, 32 XP bottles and 32 rockets";
+    }
+
+    private static String replyTo(String m) {
+        if (m.matches(".*\\b(hi|hello|hey|yo|sup)\\b.*")) return pickLine(new String[]{"Hey.", "Hello. All quiet here.", "Yo. Need anything?"});
+        if (m.contains("how are you") || m.contains("how r u") || m.contains("hru")) return pickLine(new String[]{"Doing fine, just watching over you.", "Can not complain. The air is nice up there."});
+        if (m.contains("thank") || m.matches(".*\\b(ty|thx)\\b.*")) return pickLine(new String[]{"Anytime.", "Of course."});
+        if (m.contains("fight") || m.contains("battle") || m.contains("attack") || m.contains("enemy")) return pickLine(new String[]{"I am watching. You have got this.", "Say when. The Nulls are ready."});
+        if (m.contains("fly") || m.contains("elytra")) return pickLine(new String[]{"I will go up for a bit. Stay close.", "The best part of the day, honestly."});
+        if (m.contains("help")) return "I am right here. H mends your armor, K calms the bots down.";
+        if (m.contains("?")) return pickLine(new String[]{"Hard to say. Ask me again after the next fight.", "Good question. I have no answer yet.", "Probably."});
+        return pickLine(new String[]{"Understood.", "Right.", "Noted.", "Fair enough.", "I hear you."});
+    }
+
+    /** Where a fight is going on near the owner: somebody was hit in the last 4 seconds, or the owner is hitting something. */
+    private static Vec3d battleFocus(MinecraftServer s, ServerPlayerEntity owner, ServerWorld w) {
+        Vec3d best = null;
+        double bd = 48 * 48;
+        for (ServerPlayerEntity p : s.getPlayerManager().getPlayerList()) {
+            if (p.getEntityWorld() != w || !p.isAlive() || p.getNameForScoreboard().equals(HERALD_NAME)) continue;
+            if (p.age - p.getLastAttackedTime() > 80 || p.getAttacker() == null) continue;
+            double d = p.squaredDistanceTo(owner);
+            if (d >= bd) continue;
+            bd = d;
+            net.minecraft.entity.LivingEntity a = p.getAttacker();
+            best = new Vec3d((p.getX() + a.getX()) / 2, (p.getY() + a.getY()) / 2, (p.getZ() + a.getZ()) / 2);
+        }
+        if (best == null && owner.age - owner.getLastAttackTime() < 80 && owner.getAttacking() != null && owner.getAttacking().isAlive()) {
+            net.minecraft.entity.LivingEntity t = owner.getAttacking();
+            best = new Vec3d(t.getX(), t.getY(), t.getZ());
+        }
+        return best;
+    }
+
+    /** The herald stays near his owner: strolls around him, looks at him when they talk, watches fights and flies with an elytra now and then. */
+    private static void companion(MinecraftServer s, Bot b, ServerPlayerEntity bot) {
+        ServerWorld w = (ServerWorld) bot.getEntityWorld();
+        ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
+        b.cFlyCd--; b.chatCd--; b.restockCd--;
+        boolean ownerHere = owner != null && owner.isAlive() && owner.getEntityWorld() == w;
+        if (b.cState != 0) { companionFly(s, b, bot, owner, ownerHere); return; }
+        if (owner == null || !owner.isAlive()) { chase(s, b, false); idleLook(bot, b); return; }
+        if (!ownerHere || bot.squaredDistanceTo(owner) > 48 * 48) { // too far (or in another dimension): catch up
+            ServerWorld ow = (ServerWorld) owner.getEntityWorld();
+            Vec3d spot = groundSpot(ow, owner.getX() + 2, owner.getY(), owner.getZ() + 2);
+            if (spot == null) spot = new Vec3d(owner.getX(), owner.getY(), owner.getZ());
+            bot.teleport(ow, spot.x, spot.y, spot.z, Set.of(), bot.getYaw(), 0f, true);
+            b.moving = false; b.wanderTo = null;
+            return;
+        }
+        double d2 = bot.squaredDistanceTo(owner);
+        Vec3d eyeOwner = new Vec3d(owner.getX(), owner.getEyeY(), owner.getZ());
+        Vec3d focus = battleFocus(s, owner, w);
+
+        if (b.hornPending && b.hornAt != null && b.hornDir != null) { // the horn was used again: blow it where he stands
+            b.hornPending = false;
+            Vec3d at = b.hornAt, f = b.hornDir;
+            String ownerName = b.owner;
+            act(s, b, "stop");
+            act(s, b, "hotbar " + WEAPON);
+            b.moving = false;
+            bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, new Vec3d(bot.getX(), bot.getEyeY(), bot.getZ()).add(f.multiply(8)));
+            act(s, b, "use once");
+            later(40, () -> nullsArrive(w, at, f, ownerName));
+            return;
+        }
+        if (b.restock) { // asked for supplies: runs over, then hands them out
+            if (d2 > 3.5 * 3.5) {
+                if (b.walking) { b.walking = false; b.wanderTo = null; b.moving = false; act(s, b, "stop"); }
+                smoothLook(bot, eyeOwner, 25f);
+                chase(s, b, true);
+                hop(s, b, bot, d2 > 36);
+                return;
+            }
+            chase(s, b, false);
+            smoothLook(bot, eyeOwner, 20f);
+            if (++b.restockWait < 20) return;
+            b.restockWait = 0; b.restock = false; b.restockCd = 600;
+            bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+            String given = restockOwner(s, owner);
+            chat(s, bot, "Here you go: " + given + ".");
+            b.chatLook = 40;
+            return;
+        }
+        if (b.chatLook > 0) { // talking: stands still and looks at his owner
+            b.chatLook--;
+            chase(s, b, false);
+            smoothLook(bot, eyeOwner, 12f);
+            return;
+        }
+        if (b.chatCd <= 0 && d2 < 40 * 40) {
+            chat(s, bot, pickLine(focus != null ? CHAT_BATTLE : CHAT_IDLE));
+            b.chatCd = 1200 + RANDOM.nextInt(2400);
+            b.chatLook = 60;
+            return;
+        }
+        boolean sky = bot.isOnGround() && w.isSkyVisible(bot.getBlockPos());
+        if (focus != null && d2 < 14 * 14) { // a fight: he watches it, he does not join in
+            chase(s, b, false);
+            smoothLook(bot, focus.add(0, 1.2, 0), 10f);
+            if (b.cFlyCd <= 0 && sky && RANDOM.nextInt(60) == 0) startCompanionFlight(s, b);
+            return;
+        }
+        if (b.cFlyCd <= 0 && sky && d2 < 12 * 12) { startCompanionFlight(s, b); return; }
+        idle(s, b, bot, w, owner); // walks around the owner, runs over when he gets too far away
+    }
+
+    private static void startCompanionFlight(MinecraftServer s, Bot b) {
+        act(s, b, "stop");
+        b.moving = false; b.wanderTo = null; b.walking = false; b.strafe = "";
+        slot(s, b, "armor.chest", ELYTRA);
+        hotbar(s, b, ROCKET, ROCKETS);
+        b.cState = 1; b.cTick = 0; b.rocketCd = 0;
+        b.cDir = RANDOM.nextBoolean() ? 1 : -1;
+    }
+
+    private static void endCompanionFlight(MinecraftServer s, Bot b) {
+        b.cState = 0; b.cTick = 0;
+        heraldChest(s, b); // the elytra comes off, the chestplate goes back on
+        act(s, b, "stop");
+        act(s, b, "hotbar " + WEAPON);
+        b.moving = false;
+        b.wanderWait = 20;
+        b.cFlyCd = 600 + RANDOM.nextInt(1200);
+    }
+
+    private static void heraldChest(MinecraftServer s, Bot b) {
+        slot(s, b, "armor.chest", "minecraft:netherite_chestplate[enchantments=" + armorEnchants("chest") + "," + nullTrim("chest", true) + "]");
+    }
+
+    /** Real elytra flight with firework rockets: circles over the owner (or over the fight), then glides down and lands next to him. */
+    private static void companionFly(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerPlayerEntity owner, boolean ownerHere) {
+        b.cTick++;
+        boolean down = bot.isOnGround();
+        if (b.cState == 1) { // take off
+            if (b.cTick == 3) act(s, b, "jump once");
+            if (b.cTick > 6 && !down && !bot.isGliding()) act(s, b, "glide");
+            if (bot.isGliding()) { b.cState = 2; b.cTick = 0; b.rocketCd = 0; }
+            else if (b.cTick > 40) endCompanionFlight(s, b);
+            return;
+        }
+        if (bot.isTouchingWater() || down && b.cTick > 5) { endCompanionFlight(s, b); return; }
+        if (b.restock && b.cState == 2) { b.cState = 3; b.cTick = 0; } // asked for supplies: come down
+        ServerWorld w = (ServerWorld) bot.getEntityWorld();
+        Vec3d focus = ownerHere ? battleFocus(s, owner, w) : null;
+        Vec3d c = focus != null ? focus : ownerHere ? new Vec3d(owner.getX(), owner.getY(), owner.getZ()) : new Vec3d(bot.getX(), bot.getY() - 20, bot.getZ());
+        Vec3d eye = bot.getEyePos();
+        if (b.cState == 2) { // circle
+            double radius = focus != null ? 24 : 15, height = c.y + (focus != null ? 20 : 17);
+            double a = Math.atan2(eye.z - c.z, eye.x - c.x) + 0.6 * b.cDir;
+            smoothLook(bot, new Vec3d(c.x + Math.cos(a) * radius, height, c.z + Math.sin(a) * radius), 8f);
+            if (--b.rocketCd <= 0 && (bot.getVelocity().lengthSquared() < 0.8 || eye.y < height - 6)) { fireRocket(s, b); b.rocketCd = 24; }
+            if (b.chatCd <= 0 && ownerHere && bot.squaredDistanceTo(owner) < 40 * 40) {
+                chat(s, bot, pickLine(CHAT_SKY));
+                b.chatCd = 1200 + RANDOM.nextInt(2400);
+            }
+            if (b.cTick > 400 || !ownerHere) { b.cState = 3; b.cTick = 0; }
+            return;
+        }
+        // 3: glide down toward the owner and land (a gentle angle, so the landing does not hurt)
+        double hd = Math.hypot(c.x - eye.x, c.z - eye.z);
+        double slope = b.cTick > 500 ? 0.9 : 0.45;
+        smoothLook(bot, new Vec3d(c.x, eye.y - Math.max(2, hd * slope), c.z), 9f);
+        if (hd > 25 && --b.rocketCd <= 0 && bot.getVelocity().lengthSquared() < 0.8) { fireRocket(s, b); b.rocketCd = 24; }
+    }
+
     /** The player the owner was last hit by, or last hit, within the last 10 seconds (like a tamed wolf). */
     private static ServerPlayerEntity dogTarget(ServerPlayerEntity owner, ServerPlayerEntity bot) {
         net.minecraft.entity.LivingEntity[] c = {
@@ -1391,60 +1832,6 @@ public final class BotManager {
             return p;
         }
         return null;
-    }
-
-    // ---------- Null formation (J key) ----------
-
-    private static final Set<String> FORMATION = new HashSet<>();
-    private static final Map<String, Integer> SLOT = new HashMap<>();
-
-    /** J keybind: the owner's Nulls follow in ranks behind the owner, or go back to normal. Returns the message for the action bar. */
-    public static String toggleFormation(MinecraftServer s, ServerPlayerEntity owner) {
-        String key = owner.getNameForScoreboard();
-        int n = nullCount(key);
-        if (FORMATION.remove(key)) {
-            for (Bot b : BOTS.values()) if (b.type == Type.NULL && !b.herald && b.owner.equals(key)) { act(s, b, "stop"); b.moving = false; }
-            return "Formation off: the Nulls are free again.";
-        }
-        if (n == 0) return "You have no Nulls.";
-        FORMATION.add(key);
-        return "Formation on: " + n + " Null(s) are following you. Press J again to turn it off.";
-    }
-
-    private static void rebuildFormation() {
-        SLOT.clear();
-        if (FORMATION.isEmpty()) return;
-        Map<String, Integer> next = new HashMap<>();
-        for (Bot b : BOTS.values()) {
-            if (b.type != Type.NULL || b.herald || !FORMATION.contains(b.owner)) continue;
-            int k = next.merge(b.owner, 1, Integer::sum) - 1;
-            SLOT.put(b.name, k);
-        }
-    }
-
-    /** Ranks of 8 behind the owner, 1.8 blocks apart sideways and 2 blocks apart front to back; each Null walks to its own spot. */
-    private static boolean formation(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w) {
-        ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
-        Integer k = SLOT.get(b.name);
-        if (owner == null || k == null || owner.getEntityWorld() != w || !owner.isAlive()) return false;
-        if (attackerOf(b, bot, w) != null || dogTarget(owner, bot) != null) return false; // someone attacked: leave the formation and fight
-        double yaw = Math.toRadians(owner.getYaw());
-        Vec3d fwd = new Vec3d(-Math.sin(yaw), 0, Math.cos(yaw));
-        Vec3d right = new Vec3d(-fwd.z, 0, fwd.x);
-        int cols = 8, row = k / cols;
-        double col = (k % cols) - (cols - 1) / 2.0;
-        Vec3d spot = new Vec3d(owner.getX(), 0, owner.getZ()).subtract(fwd.multiply(2.5 + row * 2.0)).add(right.multiply(col * 1.8));
-        double d = Math.hypot(spot.x - bot.getX(), spot.z - bot.getZ());
-        if (d > 1.0) {
-            smoothLook(bot, new Vec3d(spot.x, bot.getEyeY(), spot.z), 25f);
-            act(s, b, d > 5 ? "sprint" : "unsprint");
-            act(s, b, "move forward");
-            b.moving = true;
-        } else {
-            chase(s, b, false);
-            smoothLook(bot, new Vec3d(bot.getX() + fwd.x * 10, bot.getEyeY(), bot.getZ() + fwd.z * 10), 12f);
-        }
-        return true;
     }
 
     /** True while the player is off the ground (jumping, falling, gliding), not in water and not on a ladder. */
