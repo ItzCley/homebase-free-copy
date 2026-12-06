@@ -36,6 +36,10 @@ public final class BotPlayer extends ServerPlayerEntity {
     private float forward, strafe;
     private boolean sneak, sprint, holdUse, holdJump, jumpOnce;
     private boolean leaving;
+    /** Set for Nulls: they leave without a chat message. */
+    public boolean silent;
+    /** Knockback is applied by the client in vanilla; a bot has none, so we keep it and apply it ourselves. */
+    private Vec3d pendingKnockback;
 
     private BotPlayer(MinecraftServer server, ServerWorld world, GameProfile profile) {
         super(server, world, profile, SyncedClientOptions.createDefault());
@@ -56,7 +60,7 @@ public final class BotPlayer extends ServerPlayerEntity {
     public static void flushLeaving(MinecraftServer server) {
         BotPlayer b;
         while ((b = LEAVING.poll()) != null) {
-            server.getPlayerManager().broadcast(Text.translatable("multiplayer.player.left", b.getDisplayName()).formatted(Formatting.YELLOW), false);
+            if (!b.silent) server.getPlayerManager().broadcast(Text.translatable("multiplayer.player.left", b.getDisplayName()).formatted(Formatting.YELLOW), false);
             server.getPlayerManager().remove(b);
         }
     }
@@ -65,6 +69,14 @@ public final class BotPlayer extends ServerPlayerEntity {
         if (leaving) return;
         leaving = true;
         LEAVING.add(this);
+    }
+
+    @Override
+    public void takeKnockback(double strength, double x, double z) {
+        super.takeKnockback(strength, x, z);
+        // the attacker's code puts the old velocity back right after this (the client is supposed to apply the
+        // knockback), so remember the new one and apply it at the start of our next tick
+        pendingKnockback = getVelocity();
     }
 
     @Override
@@ -78,6 +90,10 @@ public final class BotPlayer extends ServerPlayerEntity {
         ServerWorld world = (ServerWorld) getEntityWorld();
         try {
             if (world.getServer().getTicks() % 10 == 0) world.getChunkManager().updatePosition(this);
+            if (pendingKnockback != null) {
+                setVelocity(pendingKnockback);
+                pendingKnockback = null;
+            }
             float v = sneak ? 0.3f : 1f;
             forwardSpeed = forward * v;
             sidewaysSpeed = strafe * v;

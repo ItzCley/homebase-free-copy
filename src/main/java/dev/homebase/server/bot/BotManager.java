@@ -43,7 +43,8 @@ public final class BotManager {
         Mode mode = Mode.ATTACK; // hostile by default; /bot follow|stop still override
         boolean joined, moving;
         int age, busy, life = -1, totems, totemDelay;
-        int attackCd, appleCd, pearlCd, windCd, healCd, webCd;
+        java.util.UUID lock; // the player a guarding Null is hunting until they die
+        int attackCd, appleCd, pearlCd, windCd, healCd, webCd, ownerPotCd, turtleCd;
         // limited supplies, never refilled once they run out
         int heals = 5, buffs = 2;
         int swapBack, resprint, strafeTime, blockSeen, critWait;
@@ -90,9 +91,22 @@ public final class BotManager {
 
     public static void register() {
         ServerTickEvents.END_SERVER_TICK.register(BotManager::tick);
+        // Nulls step out of portals: no "joined the game" / "left the game" in chat for them
+        net.fabricmc.fabric.api.message.v1.ServerMessageEvents.ALLOW_GAME_MESSAGE.register((server, message, overlay) -> !isNullJoinOrLeave(message));
         // take the temporary portals down before the world saves
         ServerLifecycleEvents.SERVER_STOPPING.register(s -> closeAllGates());
         ServerLifecycleEvents.SERVER_STOPPED.register(s -> { BOTS.clear(); TASKS.clear(); });
+    }
+
+    private static boolean isNullJoinOrLeave(Text message) {
+        if (!(message.getContent() instanceof net.minecraft.text.TranslatableTextContent t)) return false;
+        String key = t.getKey();
+        if (!key.startsWith("multiplayer.player.joined") && !key.equals("multiplayer.player.left")) return false;
+        if (t.getArgs().length == 0) return false;
+        Object a = t.getArgs()[0];
+        String name = a instanceof Text tx ? tx.getString() : String.valueOf(a);
+        Bot b = BOTS.get(name);
+        return b != null && b.type == Type.NULL;
     }
 
     // ---------- chat style ----------
@@ -267,7 +281,7 @@ public final class BotManager {
     private static void nullsArrive(ServerWorld w, Vec3d herald, Vec3d f, String owner) {
         Vec3d side = new Vec3d(-f.z, 0, f.x);
         for (int i = -1; i <= 1; i++)
-            emerge(w, herald.subtract(f.multiply(6)).add(side.multiply(i * 5)), f, owner, 1200);
+            emerge(w, herald.subtract(f.multiply(6)).add(side.multiply(i * 5)), f, owner, -1); // -1 = never despawn
     }
 
     /** Opens a portal, then a Null walks out of it. */
@@ -285,17 +299,17 @@ public final class BotManager {
         return Math.abs(d.x) > Math.abs(d.z) ? new Vec3d(Math.signum(d.x), 0, 0) : new Vec3d(0, 0, Math.signum(d.z));
     }
 
-    /** A temporary 4x5 nether portal. It only fills empty space, so nothing in the world is destroyed. */
+    /** A temporary 4x6 nether portal (opening 2 wide, 4 tall). It only fills empty space, so nothing in the world is destroyed. */
     private static void openGate(ServerWorld w, Vec3d at, Vec3d f, int ticks) {
         boolean alongZ = Math.abs(f.x) > 0.5;
         BlockState portal = Blocks.NETHER_PORTAL.getDefaultState()
             .with(NetherPortalBlock.AXIS, alongZ ? Direction.Axis.Z : Direction.Axis.X);
         BlockPos base = BlockPos.ofFloored(at);
         Gate gate = new Gate(w, ticks);
-        for (int y = -1; y <= 3; y++) for (int i = -1; i <= 2; i++) {
+        for (int y = -1; y <= 4; y++) for (int i = -1; i <= 2; i++) {
             BlockPos pos = alongZ ? base.add(0, y, i) : base.add(i, y, 0);
             if (!w.getBlockState(pos).isAir()) continue;
-            boolean frame = y == -1 || y == 3 || i == -1 || i == 2;
+            boolean frame = y == -1 || y == 4 || i == -1 || i == 2;
             // flags 18: send to players, but no neighbour updates, so the portal does not pop
             w.setBlockState(pos, frame ? Blocks.OBSIDIAN.getDefaultState() : portal, 18);
             gate.placed.add(pos);
@@ -337,12 +351,15 @@ public final class BotManager {
             if (b.type != Type.NULL) continue;
             n++;
             ServerPlayerEntity p = s.getPlayerManager().getPlayer(b.name);
-            if (p == null) continue;
-            ServerWorld w = (ServerWorld) p.getEntityWorld();
-            w.spawnParticles(ParticleTypes.REVERSE_PORTAL, p.getX(), p.getY() + 1, p.getZ(), 60, 0.4, 0.8, 0.4, 0.2);
-            p.teleport(w, p.getX(), w.getBottomY() - 80, p.getZ(), Set.of(), p.getYaw(), p.getPitch(), true);
+            if (p != null) toVoid(p);
         }
         return n;
+    }
+
+    private static void toVoid(ServerPlayerEntity p) {
+        ServerWorld w = (ServerWorld) p.getEntityWorld();
+        w.spawnParticles(ParticleTypes.REVERSE_PORTAL, p.getX(), p.getY() + 1, p.getZ(), 60, 0.4, 0.8, 0.4, 0.2);
+        p.teleport(w, p.getX(), w.getBottomY() - 80, p.getZ(), Set.of(), p.getYaw(), p.getPitch(), true);
     }
 
     public static int clear(MinecraftServer s) {
@@ -366,6 +383,10 @@ public final class BotManager {
 
     private static void equip(MinecraftServer s, Bot b) {
         run(s, "gamemode survival " + b.name);
+        { // every bot (Nulls, the herald, everyone else) permanently has Speed I and Fire Resistance I
+            run(s, "effect give " + b.name + " minecraft:speed infinite 0 true");
+            run(s, "effect give " + b.name + " minecraft:fire_resistance infinite 0 true");
+        }
         if (b.herald) {
             // full netherite with flow trim (netherite; the chestplate is quartz), and a Dream horn
             String[][] set = {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}};
@@ -375,6 +396,8 @@ public final class BotManager {
             return;
         }
         if (b.type == Type.MAFIA) {
+            run(s, "effect give " + b.name + " minecraft:invisibility 480 0 true"); // 8 minutes
+            hotbar(s, b, WIND, "minecraft:wind_charge 16");
             // invisible netherite; rank shows as the colour of the eye trim
             String[][] set = {{"head", "helmet"}, {"legs", "leggings"}, {"feet", "boots"}};
             for (String[] a : set) slot(s, b, "armor." + a[0], "minecraft:netherite_" + a[1] + "[enchantments=" + armorEnchants(a[0]) + "]");
@@ -456,10 +479,11 @@ public final class BotManager {
             }
             if (!b.joined) {
                 b.joined = true;
+                if (p instanceof BotPlayer bp && b.type == Type.NULL) bp.silent = true;
                 equip(s, b);
                 if (b.type == Type.NULL) b.skinWait = 20;
                 ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
-                if (owner != null && !b.herald) owner.sendMessage(msg(b.name + " (" + b.type.id() + (b.type == Type.NULL ? ", on your side" : ", hostile") + ") is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
+                if (owner != null && !b.herald && b.type != Type.NULL) owner.sendMessage(msg(b.name + " (" + b.type.id() + (b.type == Type.NULL ? ", on your side" : ", hostile") + ") is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
                 continue;
             }
             if (b.life > 0 && --b.life == 0) { act(s, b, "kill"); removeWater(b); it.remove(); continue; }
@@ -492,7 +516,7 @@ public final class BotManager {
 
     private static void think(MinecraftServer s, Bot b, ServerPlayerEntity bot) {
         b.cartCd--; b.flyCd--; b.invisCd--;
-        b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--;
+        b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--; b.ownerPotCd--; b.turtleCd--;
         // after an attribute swap, go back to the sword
         if (b.swapBack > 0 && --b.swapBack == 0 && b.busy <= 0) act(s, b, "hotbar " + WEAPON);
         // sprint reset (w-tap) finishes here
@@ -511,6 +535,27 @@ public final class BotManager {
 
         ServerWorld w = (ServerWorld) bot.getEntityWorld();
 
+        // a Null heals its owner with a splash potion whenever the owner is low (unlimited)
+        if (b.type == Type.NULL && b.ownerPotCd <= 0) {
+            ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
+            if (owner != null && owner.getEntityWorld() == w && owner.isAlive() && !owner.isCreative()
+                    && owner.getHealth() <= 12 && bot.squaredDistanceTo(owner) <= 12 * 12) {
+                look(bot, owner);
+                run(s, String.format(Locale.ROOT,
+                    "execute in %s run summon minecraft:splash_potion %.2f %.2f %.2f {Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:strong_healing\"}}},Motion:[0.0,-0.4,0.0]}",
+                    w.getRegistryKey().getValue(), owner.getX(), owner.getY() + 2.0, owner.getZ()));
+                // low health: Turtle Master as well (Resistance IV, Slowness IV), every 15 seconds
+                if (b.turtleCd <= 0) {
+                    run(s, String.format(Locale.ROOT,
+                        "execute in %s run summon minecraft:splash_potion %.2f %.2f %.2f {Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:strong_turtle_master\"}}},Motion:[0.0,-0.4,0.0]}",
+                        w.getRegistryKey().getValue(), owner.getX(), owner.getY() + 2.5, owner.getZ()));
+                    b.turtleCd = 300;
+                }
+                bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+                b.ownerPotCd = 50;
+            }
+        }
+
         // jump reset: jump the moment a hit lands, to take less knockback
         float now = bot.getHealth();
         boolean hit = now < b.lastHealth;
@@ -523,12 +568,9 @@ public final class BotManager {
         // hit-select: answer a hit straight away if the swing is nearly ready
         if (hit && good && b.attackCd <= 3) b.attackCd = 0;
 
-        // mafia: splash invisibility again whenever it is gone
-        if (b.type == Type.MAFIA && b.flyTicks <= 0 && b.invisCd <= 0 && b.invis > 0 && !bot.hasStatusEffect(StatusEffects.INVISIBILITY)) {
-            hotbar(s, b, HEAL, "minecraft:splash_potion[potion_contents={potion:\"minecraft:long_invisibility\"}]");
-            use(s, b, HEAL, "look down", 5);
-            b.invis--;
-            b.invisCd = 60;
+        // mafia: once the invisibility is gone the identity is leaked, so into the void they go
+        if (b.type == Type.MAFIA && b.age > 40 && !bot.hasStatusEffect(StatusEffects.INVISIBILITY)) {
+            toVoid(bot);
             return;
         }
 
@@ -570,10 +612,12 @@ public final class BotManager {
         boolean guard = b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive() && NullTotem.has(owner);
         if (guard) {
             // dog mechanic: fight whoever hit the owner, or whoever the owner hit; otherwise stay at the owner's side
-            target = dogTarget(owner, bot);
-            if (target != null) best = bot.squaredDistanceTo(target);
-            if (bot.squaredDistanceTo(owner) > 12 * 12)
-                bot.teleport(w, owner.getX(), owner.getY(), owner.getZ(), Set.of(), bot.getYaw(), bot.getPitch(), true);
+            // once it has picked a player it keeps going until that player is dead
+            ServerPlayerEntity locked = b.lock == null ? null : s.getPlayerManager().getPlayer(b.lock);
+            if (b.lock != null && (locked == null || !locked.isAlive())) { b.lock = null; locked = null; }
+            if (locked != null && (locked.getEntityWorld() != w || locked.isSpectator() || locked.isCreative())) locked = null;
+            target = locked != null ? locked : dogTarget(owner, bot);
+            if (target != null) { b.lock = target.getUuid(); best = bot.squaredDistanceTo(target); }
         } else {
             for (ServerPlayerEntity p : s.getPlayerManager().getPlayerList()) {
                 String n = p.getNameForScoreboard();
@@ -607,6 +651,17 @@ public final class BotManager {
             b.flyTicks = 70;
             b.flyCd = 240;
             return;
+        }
+
+        if (b.type == Type.MAFIA && b.windCd <= 0 && bot.isOnGround()) {
+            boolean needHeal = health <= 10;                                   // blast away to heal
+            boolean cannotReach = target.getY() > bot.getY() + 2.5 && (bot.horizontalCollision || dist < 5); // target is up, no way there
+            if (needHeal || cannotReach) {
+                use(s, b, WIND, "look down", 4);
+                act(s, b, "jump once");
+                b.windCd = needHeal ? 200 : 100;
+                return;
+            }
         }
 
         if (b.type == Type.MAFIA && b.rank >= 4 && health <= 12 && b.appleCd <= 0) {
@@ -824,7 +879,8 @@ public final class BotManager {
         }
         if (dist < 3.5 && b.webCd <= 0 && RANDOM.nextInt(20) == 0) {
             BlockPos feet = target.getBlockPos();
-            if (w.getBlockState(feet).isAir()) {
+            // only on the ground: never a web floating in mid-air
+            if (target.isOnGround() && w.getBlockState(feet).isAir() && !w.getBlockState(feet.down()).isAir()) {
                 look(bot, target);
                 act(s, b, "stop");
                 b.moving = false;

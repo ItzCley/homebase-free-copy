@@ -20,7 +20,7 @@ One mod, one jar. Works in singleplayer, on a LAN world and on a dedicated serve
 
 ## Rods (Unstable SMP style)
 Click once to cast, click again to reel in. Strike rods are reusable, no cooldown and the strike lands ~0.5s later at the hook.
-Nuke = 6 layers of TNT in a disc, all lit on the same tick so it goes off as one blast. Stab = TNT column down to bedrock. Wither = wither skulls rain down.
+Nuke = the Orbital TNT Cannon pattern: 12 concentric, slightly twisted rings of TNT (about 500) dropped from 28 blocks up, all on the same tick so they detonate together. Stab = TNT column down to bedrock. Wither = wither skulls rain down.
 Grappling hook = reel in to be pulled to where the hook landed. Rods work while "Unstable SMP" is on in the GUI (default on).
 
 Build: `gradle build` (Java 21, Gradle 9.2+). Jar: `build/libs/homebase-*.jar` (not `-sources`).
@@ -41,4 +41,4 @@ Combat log, damage limits, damage multipliers, TNT minecart ban, item limits, AF
 ## Bots and The Totem Of Null
 - Every bot except the Null is hostile to its owner from the moment it spawns (`/bot follow` or `/bot stop` calms it down). Bots do not fight Nulls.
 - The Null never attacks its owner. Armor: netherite with flow trim (netherite), chestplate with flow trim (quartz). The horn's herald wears the same set.
-- **The Totem Of Null** (`/homebase give totem_of_null`, Totem of Undying with Curse of Vanishing): while it is in your inventory, your Nulls act like tamed dogs: they stay at your side, teleport to you past 12 blocks, and attack whoever hits you or whoever you hit (players and bots). When the totem pops, every Null on the server is sent to the void.
+- **The Totem Of Null** (`/homebase give totem_of_null`, Totem of Undying with Curse of Vanishing): while it is in your inventory, your Nulls act like tamed dogs: they follow you on foot and attack whoever hits you or whoever you hit (players and bots), and keep at it until that player is dead. When the totem pops, every Null on the server is sent to the void.

@@ -23,7 +23,8 @@ import java.util.List;
  */
 public final class StrikeManager {
     public static final int DELAY_TICKS = 10; // 0.5 s as documented for the real cannon
-    private static final int NUKE_LAYERS = 6, NUKE_RADIUS = 5, NUKE_FUSE = 15; // ~480 TNT, all lit on the same tick
+    private static final int NUKE_RINGS = 12, NUKE_FUSE = 45; // 12 rings, ~500 TNT, all spawned on the same tick
+    private static final double NUKE_RING_GAP = 2.0, NUKE_DOT_GAP = 2.0;
 
     private record Pending(ServerWorld world, Vec3d pos, RodType type, int[] left) {}
     private static final List<Pending> PENDING = new ArrayList<>();
@@ -115,15 +116,23 @@ public final class StrikeManager {
     }
 
     /**
-     * Every TNT is spawned on the same tick with the same fuse, so the whole stack goes off in one blast
-     * (a solid disc, NUKE_LAYERS high, centred on the hook).
+     * The Orbital TNT Cannon pattern: concentric rings of TNT seen from above, each ring turned a little so the
+     * dots form spiral arms. Every TNT is spawned on the same tick, at the same height, with the same fuse, so
+     * the whole pattern detonates in one blast.
      */
     private static void nuke(ServerWorld w, Vec3d c) {
-        for (int layer = 0; layer < NUKE_LAYERS; layer++)
-            for (int dx = -NUKE_RADIUS; dx <= NUKE_RADIUS; dx++)
-                for (int dz = -NUKE_RADIUS; dz <= NUKE_RADIUS; dz++)
-                    if (dx * dx + dz * dz <= NUKE_RADIUS * NUKE_RADIUS)
-                        tnt(w, c.x + dx, c.y + 1 + layer, c.z + dz, NUKE_FUSE);
+        tnt(w, c.x, c.y + DROP_HEIGHT, c.z, NUKE_FUSE); // the centre dot
+        for (int ring = 1; ring <= NUKE_RINGS; ring++) {
+            double rad = NUKE_RING_GAP * ring;
+            int n = (int) Math.round(Math.PI * 2 * rad / NUKE_DOT_GAP);
+            double offset = ring * 0.37;
+            for (int i = 0; i < n; i++) {
+                double a = offset + Math.PI * 2 * i / n;
+                double x = c.x + Math.cos(a) * rad, z = c.z + Math.sin(a) * rad;
+                w.spawnParticles(ParticleTypes.END_ROD, x, c.y + 0.3, z, 1, 0, 0, 0, 0); // the dots on the ground
+                tnt(w, x, c.y + DROP_HEIGHT, z, NUKE_FUSE);
+            }
+        }
         w.playSound(null, BlockPos.ofFloored(c), SoundEvents.ENTITY_TNT_PRIMED, SoundCategory.HOSTILE, 4f, 0.6f);
     }
 
