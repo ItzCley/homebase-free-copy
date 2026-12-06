@@ -33,13 +33,35 @@ public final class NullTotem {
 
     public static void register() {
         ServerTickEvents.END_SERVER_TICK.register(NullTotem::tick);
-        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { SEEN.clear(); BUFF_USED.clear(); MEND_USED.clear(); });
+        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { SEEN.clear(); BUFF_USED.clear(); MEND_USED.clear(); TURTLE_USED.clear(); });
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullBuffC2S.ID, (payload, ctx) -> buff(ctx.player()));
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullMendC2S.ID, (payload, ctx) -> mend(ctx.player()));
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.NullTurtleC2S.ID, (payload, ctx) -> turtle(ctx.player()));
     }
 
     private static final int BUFF_COOLDOWN_TICKS = 40;
     private static final Map<UUID, Integer> BUFF_USED = new HashMap<>();
+    private static final int TURTLE_COOLDOWN_TICKS = 200;
+    private static final Map<UUID, Integer> TURTLE_USED = new HashMap<>();
+
+    /** Y keybind: needs the Totem Of Null in the offhand; the nearest Null walks over and throws Turtle Master at the player. */
+    private static void turtle(ServerPlayerEntity p) {
+        MinecraftServer s = p.getEntityWorld().getServer();
+        if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
+        if (!isNullTotem(p.getOffHandStack())) {
+            p.sendMessage(Text.literal("Hold The Totem Of Null in your offhand."), true);
+            return;
+        }
+        Integer last = TURTLE_USED.get(p.getUuid());
+        if (last != null && s.getTicks() - last < TURTLE_COOLDOWN_TICKS) return;
+        if (BotManager.requestHelp(s, p, "turtle")) {
+            TURTLE_USED.put(p.getUuid(), s.getTicks());
+            p.sendMessage(Text.literal("A Null is coming to throw Turtle Master at you."), true);
+        } else {
+            p.sendMessage(Text.literal("No Null of yours is around."), true);
+        }
+    }
+
     private static final int MEND_COOLDOWN_TICKS = 100;
     private static final Map<UUID, Integer> MEND_USED = new HashMap<>();
 
@@ -68,11 +90,11 @@ public final class NullTotem {
         }
         Integer last = BUFF_USED.get(p.getUuid());
         if (last != null && s.getTicks() - last < BUFF_COOLDOWN_TICKS) return;
-        if (BotManager.potOwner(s, p)) {
+        if (BotManager.requestHelp(s, p, "buff")) {
             BUFF_USED.put(p.getUuid(), s.getTicks());
-            p.sendMessage(Text.literal("The Null potted you: Strength II, Speed I, Fire Resistance I."), true);
+            p.sendMessage(Text.literal("A Null is coming to pot you: Strength II, Speed I, Fire Resistance I."), true);
         } else {
-            p.sendMessage(Text.literal("No Null of yours is close enough (16 blocks)."), true);
+            p.sendMessage(Text.literal("No Null of yours is around."), true);
         }
     }
 

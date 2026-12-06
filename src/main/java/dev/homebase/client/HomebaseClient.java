@@ -32,11 +32,17 @@ public class HomebaseClient implements ClientModInitializer {
         // H: a Null mends your armor
         KeyBinding nullMend = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.homebase.null_mend", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_H, KeyBinding.Category.MISC));
+        // Y: with the Totem Of Null in the offhand, a Null comes over and throws Turtle Master at you
+        KeyBinding nullTurtle = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.homebase.null_turtle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_Y, KeyBinding.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (open.wasPressed()) if (mc.currentScreen == null && mc.player != null) mc.setScreen(new HomebaseScreen());
             while (nullBuff.wasPressed())
                 if (mc.currentScreen == null && mc.player != null && ClientPlayNetworking.canSend(Payloads.NullBuffC2S.ID))
                     ClientPlayNetworking.send(new Payloads.NullBuffC2S());
+            while (nullTurtle.wasPressed())
+                if (mc.currentScreen == null && mc.player != null && ClientPlayNetworking.canSend(Payloads.NullTurtleC2S.ID))
+                    ClientPlayNetworking.send(new Payloads.NullTurtleC2S());
             while (nullMend.wasPressed())
                 if (mc.currentScreen == null && mc.player != null && ClientPlayNetworking.canSend(Payloads.NullMendC2S.ID))
                     ClientPlayNetworking.send(new Payloads.NullMendC2S());

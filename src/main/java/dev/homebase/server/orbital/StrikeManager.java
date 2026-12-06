@@ -1,5 +1,6 @@
 package dev.homebase.server.orbital;
 
+import dev.homebase.server.bot.BotManager;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.SpawnReason;
 import net.minecraft.entity.TntEntity;
@@ -26,21 +27,24 @@ public final class StrikeManager {
     private static final int NUKE_RINGS = 12, NUKE_FUSE = 45; // 12 rings, ~500 TNT, all spawned on the same tick
     private static final double NUKE_RING_GAP = 2.0, NUKE_DOT_GAP = 2.0;
 
-    private record Pending(ServerWorld world, Vec3d pos, RodType type, int[] left) {}
+    private record Pending(ServerWorld world, Vec3d pos, RodType type, int[] left, String owner) {}
     private static final List<Pending> PENDING = new ArrayList<>();
 
     // ripple pattern: concentric rings of dots, dropped one ring after another from the centre outwards
     private static final int RINGS = 8, RING_GAP = 3, DROP_HEIGHT = 28;
     private static final class Ripple {
-        final ServerWorld world; final Vec3d at; final boolean pearls; int age;
-        Ripple(ServerWorld world, Vec3d at, boolean pearls) { this.world = world; this.at = at; this.pearls = pearls; }
+        final ServerWorld world; final Vec3d at; final boolean pearls; final String owner; int age;
+        Ripple(ServerWorld world, Vec3d at, boolean pearls, String owner) { this.world = world; this.at = at; this.pearls = pearls; this.owner = owner; }
     }
     private static final List<Ripple> RIPPLES = new ArrayList<>();
 
     private StrikeManager() {}
 
-    public static void schedule(ServerWorld w, Vec3d pos, RodType type, int delay) {
-        PENDING.add(new Pending(w, pos, type, new int[]{delay}));
+    public static void schedule(ServerWorld w, Vec3d pos, RodType type, int delay) { schedule(w, pos, type, delay, null); }
+
+    /** {@code owner} is the player who used the rod: the Null Ender Pearl Cannon's Nulls are on his side. */
+    public static void schedule(ServerWorld w, Vec3d pos, RodType type, int delay, String owner) {
+        PENDING.add(new Pending(w, pos, type, new int[]{delay}, owner));
         w.playSound(null, BlockPos.ofFloored(pos), SoundEvents.BLOCK_BEACON_ACTIVATE, SoundCategory.HOSTILE, 4f, 0.6f);
         beam(w, pos);
     }
@@ -54,7 +58,7 @@ public final class StrikeManager {
             it.remove();
             switch (p.type()) {
                 case NUKE -> nuke(p.world(), p.pos());
-                case NULL_PEARL_CANNON -> RIPPLES.add(new Ripple(p.world(), p.pos(), true));
+                case NULL_PEARL_CANNON -> RIPPLES.add(new Ripple(p.world(), p.pos(), true, p.owner()));
                 case STAB -> stab(p.world(), p.pos());
                 case RAILGUN -> railgun(p.world(), p.pos());
                 case WITHER -> wither(p.world(), p.pos());
@@ -82,11 +86,16 @@ public final class StrikeManager {
             double rad = 3.0 * (ring + 1);
             int n = (int) (rad * 2);
             double offset = ring * 0.37; // each ring is turned a little, like the picture
+            // the Null Ender Pearl Cannon: one pearl in each of the 4 inner rings carries a Null, it appears where that pearl lands
+            int carrier = r.pearls && r.owner != null && ring < 4 ? (int) (Math.random() * n) : -1;
             for (int i = 0; i < n; i++) {
                 double a = offset + Math.PI * 2 * i / n;
                 double x = r.at.x + Math.cos(a) * rad, z = r.at.z + Math.sin(a) * rad;
                 r.world.spawnParticles(ParticleTypes.END_ROD, x, r.at.y + 0.3, z, 1, 0, 0, 0, 0);
-                if (r.pearls) pearl(r.world, x, r.at.y + DROP_HEIGHT, z);
+                if (r.pearls) {
+                    pearl(r.world, x, r.at.y + DROP_HEIGHT, z);
+                    if (i == carrier) BotManager.summonFromPearl(r.world, new Vec3d(x, r.at.y, z), r.owner, 16);
+                }
                 else tnt(r.world, x, r.at.y + DROP_HEIGHT, z, 45);
             }
         }

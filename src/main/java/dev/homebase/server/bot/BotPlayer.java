@@ -38,6 +38,8 @@ public final class BotPlayer extends ServerPlayerEntity {
     private boolean leaving;
     /** Set for Nulls: they leave without a chat message. */
     public boolean silent;
+    /** Set when the bot died: even a silent one (a Null) then leaves with a "left the game" message. */
+    private boolean died;
     /** Knockback is applied by the client in vanilla; a bot has none, so we keep it and apply it ourselves. */
     private Vec3d pendingKnockback;
 
@@ -60,7 +62,7 @@ public final class BotPlayer extends ServerPlayerEntity {
     public static void flushLeaving(MinecraftServer server) {
         BotPlayer b;
         while ((b = LEAVING.poll()) != null) {
-            if (!b.silent) server.getPlayerManager().broadcast(Text.translatable("multiplayer.player.left", b.getDisplayName()).formatted(Formatting.YELLOW), false);
+            if (!b.silent || b.died) server.getPlayerManager().broadcast(Text.translatable("multiplayer.player.left", b.getDisplayName()).formatted(Formatting.YELLOW), false);
             server.getPlayerManager().remove(b);
         }
     }
@@ -82,6 +84,8 @@ public final class BotPlayer extends ServerPlayerEntity {
     @Override
     public void onDeath(DamageSource source) {
         super.onDeath(source);
+        died = true;
+        BotManager.markDied(getNameForScoreboard());
         leave();
     }
 
@@ -142,6 +146,8 @@ public final class BotPlayer extends ServerPlayerEntity {
                 else useItem();
             }
             case "attack" -> attackOnce(arg.equals("crit"));
+            case "glide" -> { if (!isOnGround() && !isGliding()) startGliding(); }
+            case "fire" -> useItemOnly();
             case "look" -> setPitch(arg.equals("up") ? -90f : 90f);
             case "dismount" -> stopRiding();
             case "kill" -> leave();
@@ -168,6 +174,13 @@ public final class BotPlayer extends ServerPlayerEntity {
         ActionResult r = interactionManager.interactItem(this, world, stack, hand);
         if (r.isAccepted()) { swingHand(hand); return true; }
         return false;
+    }
+
+    /** Uses the held item without touching blocks (a firework rocket while gliding must not be launched off the ground). */
+    private void useItemOnly() {
+        ItemStack stack = getStackInHand(Hand.MAIN_HAND);
+        if (stack.isEmpty()) return;
+        if (interactionManager.interactItem(this, (ServerWorld) getEntityWorld(), stack, Hand.MAIN_HAND).isAccepted()) swingHand(Hand.MAIN_HAND);
     }
 
     private boolean attackOnce(boolean crit) {

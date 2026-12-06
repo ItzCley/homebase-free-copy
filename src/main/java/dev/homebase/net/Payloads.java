@@ -22,6 +22,7 @@ public final class Payloads {
         PayloadTypeRegistry.playC2S().register(ConfigUpdateC2S.ID, ConfigUpdateC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(NullBuffC2S.ID, NullBuffC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(NullMendC2S.ID, NullMendC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(NullTurtleC2S.ID, NullTurtleC2S.CODEC);
         PayloadTypeRegistry.playS2C().register(HandshakeS2C.ID, HandshakeS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(ConfigSnapshotS2C.ID, ConfigSnapshotS2C.CODEC);
     }
@@ -56,6 +57,13 @@ public final class Payloads {
     public record NullMendC2S() implements CustomPayload {
         public static final Id<NullMendC2S> ID = id("null_mend_c2s");
         public static final PacketCodec<RegistryByteBuf, NullMendC2S> CODEC = PacketCodec.unit(new NullMendC2S());
+        @Override public Id<? extends CustomPayload> getId() { return ID; }
+    }
+
+    /** The Y keybind: asks the server to have a Null throw Turtle Master at the sender (Totem Of Null in the offhand). */
+    public record NullTurtleC2S() implements CustomPayload {
+        public static final Id<NullTurtleC2S> ID = id("null_turtle_c2s");
+        public static final PacketCodec<RegistryByteBuf, NullTurtleC2S> CODEC = PacketCodec.unit(new NullTurtleC2S());
         @Override public Id<? extends CustomPayload> getId() { return ID; }
     }
 

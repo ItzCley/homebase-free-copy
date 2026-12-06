@@ -167,7 +167,7 @@ public class HomebaseServer implements ModInitializer {
     }
 
     private static int strikeAt(ServerCommandSource src, RodType t, Vec3d pos) {
-        StrikeManager.schedule(src.getWorld(), pos, t, StrikeManager.DELAY_TICKS);
+        StrikeManager.schedule(src.getWorld(), pos, t, StrikeManager.DELAY_TICKS, src.getEntity() instanceof ServerPlayerEntity sp ? sp.getNameForScoreboard() : null);
         src.sendFeedback(() -> BotManager.msg("Orbital " + t.id + " strike incoming."), true);
         return 1;
     }

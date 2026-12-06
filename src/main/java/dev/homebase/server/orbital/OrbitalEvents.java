@@ -44,7 +44,7 @@ public final class OrbitalEvents {
             }
             hook.discard();
             // the rods are reusable: no cooldown, nothing is consumed
-            StrikeManager.schedule(sw, at, type, StrikeManager.DELAY_TICKS);
+            StrikeManager.schedule(sw, at, type, StrikeManager.DELAY_TICKS, sp.getNameForScoreboard());
             return ActionResult.SUCCESS;
         });
     }

@@ -63,3 +63,22 @@ Hold **The Totem Of Null** in your main hand and press **G** (rebindable under C
 - Wind charge launch or elytra dive, then a smash on the way down: only with a real fall (more than 2 blocks) and a ready attack cooldown. After a smash Wind Burst throws the bot back up and it smashes again.
 - If you are in the air over a bot it no longer spins or circles under you: it keeps its yaw, stands still and waits (mace bots launch up after you with a wind charge). If you drop on it with a mace it steps out of the landing spot first.
 - A bot turns on whoever hit it in the last 5 seconds, even when someone else is closer. Nulls do the same (their owner never counts).
+
+## Null horn sequence, deaths, and the mace video
+- The portal opens, the herald (`_________`) appears inside it and **walks out**, blows the horn, and the Nulls appear inside their portals and **walk out** too. After the Nulls are out the herald **walks back into his portal** and is gone.
+- When a Null dies it leaves the game and a yellow "left the game" message shows in chat (Nulls that are just leaving/despawning stay silent).
+- From the mace PvP video: wind charge launch = right click and jump on the same tick (the bots do that), stun slam = axe hit and mace hit on the same tick (the bots now do both on the same tick instead of one tick apart), spear reach hits and the elytra/wind charge combos.
+
+## Null Ender Pearl Cannon, idle behaviour
+- **Null Ender Pearl Cannon**: in each of the 4 inner pearl rings one pearl carries a Null. Where that pearl lands, a Null appears (portal particles and teleport sound) on the side of the player who used the rod. At most 9 Nulls per player.
+- **Idle bots**: when nothing is going on (no player to fight) bots stroll around in a 4 to 12 block radius, pause and look around, and jump over small obstacles. As soon as there is a target they sprint again.
+- **Idle Nulls** walk around their owner (3 to 6 blocks away, circling on to a new angle each time) and run over to the owner when they are more than 8 blocks away.
+
+## Y key, realistic Null help, cobwebs
+- **Y**: with the Totem Of Null in your **offhand**, the nearest Null runs over, turns to you, waits a moment and throws a real arcing **Turtle Master** potion at you (swing and throw sound, aimed with the potion's real arc, a little spread). 10 second cooldown. Rebindable ("Null: Turtle Master").
+- **G** (buff) works the same way now: the Null comes over and throws the potion instead of dropping it on your head in the same tick. Same for the automatic healing / Turtle Master potions when your health is at 6 hearts or less. Only the closest Null helps, the others do not all pile in.
+- **Cobweb rescue**: when you are stuck in a cobweb the closest Null runs to you and pours water on it (the water is taken back after about a second).
+- **Nulls use cobwebs** on their targets more often (from up to 4.5 blocks, about every 8 seconds) with a visible swing.
+
+## Wraith bots
+`/bot spawn wraith` spawns an elytra fighter: it takes off with a real elytra and firework rockets, then either flies through you with a spear or dives with a mace. `/bot spawn wraith null` is the same bot dressed as a Null (black skin, green rib trims). Bots now fight Nulls and Nulls fight them; the Null that heals or pots you is picked at random and has to run over to you.
