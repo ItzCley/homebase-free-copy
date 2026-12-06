@@ -71,7 +71,7 @@ public final class BotManager {
         int rank = 1, invis = 4, invisCd = 10;
         boolean airGuard;                 // shield up because the target is in the air
         boolean nullLook, spearRun;       // wraith: dressed as a Null / this flight is a spear run
-        int fState, fTick, rocketCd, passes, helpReact;
+        int fState, fTick, rocketCd, passes, helpReact, mendRounds;
         double minDist;
         BlockPos water; ServerWorld waterWorld; int waterTicks;
         Bot(String name, String owner, Type type) {
@@ -515,7 +515,7 @@ public final class BotManager {
         }
         if (b.helpReact > 0) { b.helpReact--; return true; } // notices a moment later, like a player would
         boolean water = b.help.equals("water");
-        if (++b.helpTime > 200 || water && !inCobweb(w, owner)) { // took too long, or the owner is free already
+        if (++b.helpTime > (b.help.equals("mend") ? 400 : 200) || water && !inCobweb(w, owner)) { // took too long, or the owner is free already
             b.help = "";
             HELPER.remove(b.owner);
             b.helpCd = 40;
@@ -528,6 +528,7 @@ public final class BotManager {
             smoothLook(bot, new Vec3d(owner.getX(), owner.getEyeY(), owner.getZ()), 25f);
             if (b.walking) { b.walking = false; act(s, b, "sprint"); }
             chase(s, b, true);
+            hop(s, b, bot, d > 6);
             return true;
         }
         chase(s, b, false);
@@ -535,6 +536,21 @@ public final class BotManager {
         if (--b.helpWait > 0) return true; // turning, taking the item out
         if (!water && airborne(owner)) return true; // no potion while the owner is in the air: wait until they land
         Vec3d hand = new Vec3d(bot.getX(), bot.getEyeY() - 0.1, bot.getZ());
+        if (b.help.equals("mend")) { // a real experience bottle at the owner's feet, then another a moment later until the armour is mended
+            Vec3d feet = new Vec3d(owner.getX(), owner.getY() + 0.1, owner.getZ());
+            Vec3d v = feet.subtract(hand).normalize().multiply(0.45).add(0, 0.18, 0);
+            run(s, String.format(Locale.ROOT, "execute in %s run summon minecraft:experience_bottle %.2f %.2f %.2f {Motion:[%.4f,%.4f,%.4f]}",
+                w.getRegistryKey().getValue(), hand.x, hand.y, hand.z, v.x, v.y, v.z));
+            w.playSound(null, bot.getX(), bot.getY(), bot.getZ(), net.minecraft.sound.SoundEvents.ENTITY_EXPERIENCE_BOTTLE_THROW, net.minecraft.sound.SoundCategory.PLAYERS, 0.5f, 0.4f);
+            bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+            b.helpWait = 6;
+            if (++b.mendRounds < 10 && armorFraction(owner) < 0.95f) return true;
+            b.mendRounds = 0;
+            b.help = "";
+            HELPER.remove(b.owner);
+            b.helpCd = 30;
+            return true;
+        }
         if (water) {
             act(s, b, "hotbar " + WATER);
             BlockPos feet = owner.getBlockPos();
@@ -570,27 +586,22 @@ public final class BotManager {
         return true;
     }
 
-    /** H keybind: the nearest Null (16 blocks) mends all of the owner's armor. -1 = no Null, 0 = nothing to mend, else pieces mended. */
+    /** H keybind: a random Null comes over and throws experience bottles at the owner's feet. -1 = no free Null, 0 = nothing to mend, else damaged pieces. */
     public static int mendOwner(MinecraftServer s, ServerPlayerEntity owner) {
         ServerWorld w = (ServerWorld) owner.getEntityWorld();
-        ServerPlayerEntity nearest = null;
-        double best = 16 * 16;
-        for (Bot b : BOTS.values()) {
-            if (b.type != Type.NULL || b.herald || !b.joined || !b.owner.equals(owner.getNameForScoreboard())) continue;
-            ServerPlayerEntity bot = s.getPlayerManager().getPlayer(b.name);
-            if (bot == null || !bot.isAlive() || bot.getEntityWorld() != w) continue;
-            double d = bot.squaredDistanceTo(owner);
-            if (d <= best) { best = d; nearest = bot; }
+        Bot b = helperFor(s, owner, w);
+        if (b == null || !b.help.isEmpty()) return -1;
+        int n = 0;
+        for (net.minecraft.entity.EquipmentSlot sl : ARMOR) {
+            net.minecraft.item.ItemStack st = owner.getEquippedStack(sl);
+            if (!st.isEmpty() && st.isDamageable() && !st.isOf(Items.ELYTRA) && st.getDamage() > 0) n++;
         }
-        if (nearest == null) return -1;
-        int n = repairArmor(owner);
-        if (n > 0) {
-            look(nearest, owner);
-            nearest.swingHand(net.minecraft.util.Hand.MAIN_HAND);
-            w.spawnParticles(ParticleTypes.HAPPY_VILLAGER, owner.getX(), owner.getY() + 1, owner.getZ(), 30, 0.4, 0.8, 0.4, 0.1);
-            w.playSound(null, owner.getX(), owner.getY(), owner.getZ(), net.minecraft.sound.SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP,
-                net.minecraft.sound.SoundCategory.PLAYERS, 1f, 1f);
-        }
+        if (n == 0) return 0;
+        b.help = "mend";
+        b.helpTime = 0;
+        b.mendRounds = 0;
+        b.helpWait = 20 + RANDOM.nextInt(25);
+        b.helpReact = 10 + RANDOM.nextInt(25);
         return n;
     }
 
@@ -659,17 +670,20 @@ public final class BotManager {
                 if (--b.mendWait == 0) b.mendTicks = 50;
                 return true;
             }
-            if (b.mendTicks % 8 == 2) {
+            if (b.mendTicks % 6 == 2) {
                 hotbar(s, b, HEAL, "minecraft:experience_bottle 1");
                 act(s, b, "hotbar " + HEAL);
                 bot.setPitch(90f);
                 act(s, b, "use once");
             }
             if (--b.mendTicks == 0) {
-                repairArmor(bot);
-                w.spawnParticles(ParticleTypes.HAPPY_VILLAGER, bot.getX(), bot.getY() + 1, bot.getZ(), 20, 0.4, 0.8, 0.4, 0.1);
-                act(s, b, "hotbar " + WEAPON);
-                b.mendCd = 60;
+                // nothing is repaired by magic: only the bottles do it, so keep throwing until the armour is mostly repaired
+                if (armorFraction(bot) < 0.9f && ++b.mendRounds < 10) b.mendTicks = 50;
+                else {
+                    b.mendRounds = 0;
+                    act(s, b, "hotbar " + WEAPON);
+                    b.mendCd = 60;
+                }
             }
             return true;
         }
@@ -734,6 +748,24 @@ public final class BotManager {
         bot.setHeadYaw(ny);
     }
 
+    /** A bot with nothing to do looks around now and then. */
+    private static void idleLook(ServerPlayerEntity bot, Bot b) {
+        if (--b.glanceCd <= 0) {
+            b.glance = new Vec3d(bot.getX() + RANDOM.nextInt(15) - 7, bot.getEyeY() + RANDOM.nextInt(5) - 2, bot.getZ() + RANDOM.nextInt(15) - 7);
+            b.glanceCd = 30 + RANDOM.nextInt(90);
+        }
+        if (b.glance != null) smoothLook(bot, b.glance, 6f);
+    }
+
+    /** Sprint-jumping while running at someone, like a player does. */
+    private static void hop(MinecraftServer s, Bot b, ServerPlayerEntity bot, boolean far) {
+        if (!far || !b.moving || !bot.isOnGround()) return;
+        if (--b.hopCd <= 0) {
+            act(s, b, "jump once");
+            b.hopCd = 8 + RANDOM.nextInt(18);
+        }
+    }
+
     /** The player who hit this bot within the last 5 seconds (other bots, the Null's owner, creative players and spectators do not count). */
     private static ServerPlayerEntity attackerOf(Bot b, ServerPlayerEntity bot, ServerWorld w) {
         if (!(bot.getAttacker() instanceof ServerPlayerEntity p) || bot.age - bot.getLastAttackedTime() > 100) return null;
@@ -778,13 +810,50 @@ public final class BotManager {
         return null;
     }
 
-    /** Nothing to fight: a bot just stands there like a player who is waiting. Only a Null far from its owner runs back to them. */
+    /** Nothing to fight: bots stroll around and look about; a Null walks around its owner. */
     private static void idle(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w, ServerPlayerEntity owner) {
         boolean withOwner = b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive();
-        if (withOwner && bot.squaredDistanceTo(owner) > 100) {
+        if (withOwner && bot.squaredDistanceTo(owner) > 64) { // far from the owner: run over
+            b.wanderTo = null;
+            if (b.walking) { b.walking = false; act(s, b, "sprint"); }
             smoothLook(bot, new Vec3d(owner.getX(), owner.getEyeY(), owner.getZ()), 20f);
             chase(s, b, true);
-        } else chase(s, b, false);
+            hop(s, b, bot, true);
+            return;
+        }
+        if (b.wanderTo != null) {
+            double dx = b.wanderTo.x - bot.getX(), dz = b.wanderTo.z - bot.getZ();
+            if (dx * dx + dz * dz < 1.0 || --b.wanderTime <= 0) {
+                b.wanderTo = null;
+                b.wanderWait = withOwner ? 10 + RANDOM.nextInt(30) : 40 + RANDOM.nextInt(100);
+                b.walking = false;
+                chase(s, b, false);
+                return;
+            }
+            smoothLook(bot, new Vec3d(b.wanderTo.x, bot.getEyeY(), b.wanderTo.z), 14f);
+            if (!b.walking || !b.moving) { act(s, b, "unsprint"); act(s, b, "move forward"); b.moving = true; b.walking = true; }
+            if (bot.horizontalCollision && bot.isOnGround()) act(s, b, "jump once");
+            return;
+        }
+        b.walking = false;
+        if (b.wanderWait > 0) { b.wanderWait--; chase(s, b, false); idleLook(bot, b); return; }
+        double ang, rad;
+        Vec3d base;
+        if (withOwner) { // walk around the owner: a few blocks away, always on to the next angle
+            if (b.orbit == 0) b.orbit = RANDOM.nextDouble() * Math.PI * 2;
+            b.orbit += 0.7 + RANDOM.nextDouble() * 0.9;
+            ang = b.orbit;
+            rad = 3 + RANDOM.nextDouble() * 3;
+            base = new Vec3d(owner.getX(), owner.getY(), owner.getZ());
+        } else {
+            ang = RANDOM.nextDouble() * Math.PI * 2;
+            rad = 4 + RANDOM.nextDouble() * 8;
+            base = new Vec3d(bot.getX(), bot.getY(), bot.getZ());
+        }
+        Vec3d spot = groundSpot(w, base.x + Math.cos(ang) * rad, base.y, base.z + Math.sin(ang) * rad);
+        if (spot == null) { b.wanderWait = 15; return; }
+        b.wanderTo = spot;
+        b.wanderTime = 160;
     }
 
     /** Players (not bots) this bot would fight within {@code range} blocks. */
@@ -1109,8 +1178,11 @@ public final class BotManager {
             case FOLLOW -> {
                 ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
                 if (owner == null || owner.getEntityWorld() != w) return;
-                if (bot.squaredDistanceTo(owner) > 9) smoothLook(bot, new Vec3d(owner.getX(), owner.getEyeY(), owner.getZ()), 18f);
+                if (bot.squaredDistanceTo(owner) > 9 || b.age % 120 > 30) smoothLook(bot, new Vec3d(owner.getX(), owner.getEyeY(), owner.getZ()), 18f);
+                else if (b.age % 120 == 1) bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, new Vec3d(
+                    bot.getX() + RANDOM.nextInt(9) - 4, bot.getEyeY() + RANDOM.nextInt(3) - 1, bot.getZ() + RANDOM.nextInt(9) - 4));
                 chase(s, b, bot.squaredDistanceTo(owner) > 9);
+                hop(s, b, bot, bot.squaredDistanceTo(owner) > 36);
             }
             case ATTACK -> fight(s, b, bot, w);
         }
@@ -1155,6 +1227,7 @@ public final class BotManager {
             idle(s, b, bot, w, owner); // nothing to do: stroll around (a Null walks around its owner)
             return;
         }
+        if (b.walking) { b.walking = false; b.wanderTo = null; act(s, b, "sprint"); } // back to running
         double dist = Math.sqrt(best);
         float health = bot.getHealth();
         boolean skilled = b.type == Type.MAFIA || b.type == Type.HARD || b.type == Type.SLAYER || b.type == Type.NULL || b.type == Type.STACKED;
@@ -1202,6 +1275,23 @@ public final class BotManager {
         }
         if (b.type != Type.NAKED && b.type != Type.MAFIA && useSupplies(s, b, bot, w, target, dist, health)) { b.critWait = 0; return; }
 
+        // a mace player is dropping on us: leave the landing spot (his smash misses, then we hit back) instead of standing under him
+        if (b.dodgeTicks > 0) {
+            if (--b.dodgeTicks == 0) { act(s, b, "stop"); b.moving = false; b.strafe = ""; }
+            else { smoothLook(bot, new Vec3d(target.getX(), target.getEyeY(), target.getZ()), 38f); return; }
+        }
+        if (b.dodgeCd <= 0 && target.getMainHandStack().isOf(Items.MACE) && target.fallDistance > 2.5
+                && target.getVelocity().y < -0.3 && target.getY() > bot.getY() + 1.0 && hd < 5.5) {
+            b.dodgeTicks = 12;
+            b.dodgeCd = 50;
+            act(s, b, "unsprint");
+            act(s, b, "move backward");
+            act(s, b, "move " + (RANDOM.nextBoolean() ? "left" : "right"));
+            b.moving = false;
+            b.strafe = "";
+            return;
+        }
+
         // turn toward the target over a few ticks instead of snapping, with a little error (none when he is overhead)
         double miss = hd < 1.5 ? 0 : skilled ? 0.08 : 0.22;
         Vec3d want = new Vec3d(
@@ -1215,6 +1305,7 @@ public final class BotManager {
         // target in the air over us: do not run in circles under him, wait for him to come down
         chase(s, b, above ? hd > 2.5 : dist > 2.6);
         strafe(s, b, dist < 5 && !(above && hd < 4), skilled);
+        hop(s, b, bot, !above && dist > 4.5);
 
         double reach = b.type == Type.SPEAR || b.type == Type.WRAITH ? 4.2 : 3.0;
         boolean falling = !bot.isOnGround() && bot.getVelocity().y < -0.1;

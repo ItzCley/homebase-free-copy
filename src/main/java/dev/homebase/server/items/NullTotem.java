@@ -72,11 +72,11 @@ public final class NullTotem {
         Integer last = MEND_USED.get(p.getUuid());
         if (last != null && s.getTicks() - last < MEND_COOLDOWN_TICKS) return;
         int n = BotManager.mendOwner(s, p);
-        if (n < 0) p.sendMessage(Text.literal("No Null of yours is close enough (16 blocks)."), true);
+        if (n < 0) p.sendMessage(Text.literal("No free Null of yours is around."), true);
         else if (n == 0) p.sendMessage(Text.literal("Your armor is already in perfect shape."), true);
         else {
             MEND_USED.put(p.getUuid(), s.getTicks());
-            p.sendMessage(Text.literal("The Null mended " + n + " piece(s) of your armor."), true);
+            p.sendMessage(Text.literal("A Null is coming to throw experience bottles at you (" + n + " damaged piece(s))."), true);
         }
     }
 
