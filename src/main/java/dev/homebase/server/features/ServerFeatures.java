@@ -69,11 +69,11 @@ public final class ServerFeatures {
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
             if (!on("chat_mentions")) return;
             String low = message.getSignedContent().toLowerCase(Locale.ROOT);
-            for (ServerPlayerEntity p : sender.getServer().getPlayerManager().getPlayerList()) {
+            for (ServerPlayerEntity p : sender.getEntityWorld().getServer().getPlayerManager().getPlayerList()) {
                 if (p == sender || isBot(p)) continue;
                 if (low.contains(p.getNameForScoreboard().toLowerCase(Locale.ROOT))) {
                     p.sendMessage(BotManager.msg(sender.getNameForScoreboard() + " mentioned you."), true);
-                    run(sender.getServer(), "playsound minecraft:entity.experience_orb.pickup master " + p.getNameForScoreboard());
+                    run(sender.getEntityWorld().getServer(), "playsound minecraft:entity.experience_orb.pickup master " + p.getNameForScoreboard());
                 }
             }
         });
