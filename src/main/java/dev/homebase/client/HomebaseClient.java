@@ -26,8 +26,20 @@ public class HomebaseClient implements ClientModInitializer {
         // Category constant changed in 1.21.9+; verify against your mappings if this line fails.
         KeyBinding open = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.homebase.open", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, KeyBinding.Category.MISC));
+        // G: with the Totem Of Null in the main hand, a Null throws Strength II / Speed I / Fire Resistance I at you
+        KeyBinding nullBuff = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.homebase.null_buff", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, KeyBinding.Category.MISC));
+        // H: a Null mends your armor
+        KeyBinding nullMend = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.homebase.null_mend", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_H, KeyBinding.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (open.wasPressed()) if (mc.currentScreen == null && mc.player != null) mc.setScreen(new HomebaseScreen());
+            while (nullBuff.wasPressed())
+                if (mc.currentScreen == null && mc.player != null && ClientPlayNetworking.canSend(Payloads.NullBuffC2S.ID))
+                    ClientPlayNetworking.send(new Payloads.NullBuffC2S());
+            while (nullMend.wasPressed())
+                if (mc.currentScreen == null && mc.player != null && ClientPlayNetworking.canSend(Payloads.NullMendC2S.ID))
+                    ClientPlayNetworking.send(new Payloads.NullMendC2S());
         });
         ClientPlayNetworking.registerGlobalReceiver(Payloads.HandshakeS2C.ID, (p, ctx) -> {
             authorized = p.authorized();

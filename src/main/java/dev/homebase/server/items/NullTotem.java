@@ -2,13 +2,16 @@ package dev.homebase.server.items;
 
 import dev.homebase.server.HomebaseServer;
 import dev.homebase.server.bot.BotManager;
+import dev.homebase.net.Payloads;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.stat.Stats;
+import net.minecraft.text.Text;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -30,7 +33,47 @@ public final class NullTotem {
 
     public static void register() {
         ServerTickEvents.END_SERVER_TICK.register(NullTotem::tick);
-        ServerLifecycleEvents.SERVER_STOPPED.register(s -> SEEN.clear());
+        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { SEEN.clear(); BUFF_USED.clear(); MEND_USED.clear(); });
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.NullBuffC2S.ID, (payload, ctx) -> buff(ctx.player()));
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.NullMendC2S.ID, (payload, ctx) -> mend(ctx.player()));
+    }
+
+    private static final int BUFF_COOLDOWN_TICKS = 40;
+    private static final Map<UUID, Integer> BUFF_USED = new HashMap<>();
+    private static final int MEND_COOLDOWN_TICKS = 100;
+    private static final Map<UUID, Integer> MEND_USED = new HashMap<>();
+
+    /** H keybind: the nearest Null of the player mends all of the player's armor. */
+    private static void mend(ServerPlayerEntity p) {
+        MinecraftServer s = p.getEntityWorld().getServer();
+        if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
+        Integer last = MEND_USED.get(p.getUuid());
+        if (last != null && s.getTicks() - last < MEND_COOLDOWN_TICKS) return;
+        int n = BotManager.mendOwner(s, p);
+        if (n < 0) p.sendMessage(Text.literal("No Null of yours is close enough (16 blocks)."), true);
+        else if (n == 0) p.sendMessage(Text.literal("Your armor is already in perfect shape."), true);
+        else {
+            MEND_USED.put(p.getUuid(), s.getTicks());
+            p.sendMessage(Text.literal("The Null mended " + n + " piece(s) of your armor."), true);
+        }
+    }
+
+    /** G keybind: needs the Totem Of Null in the main hand; the nearest Null of the player throws the buff potion. */
+    private static void buff(ServerPlayerEntity p) {
+        MinecraftServer s = p.getEntityWorld().getServer();
+        if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
+        if (!isNullTotem(p.getMainHandStack())) {
+            p.sendMessage(Text.literal("Hold The Totem Of Null in your main hand."), true);
+            return;
+        }
+        Integer last = BUFF_USED.get(p.getUuid());
+        if (last != null && s.getTicks() - last < BUFF_COOLDOWN_TICKS) return;
+        if (BotManager.potOwner(s, p)) {
+            BUFF_USED.put(p.getUuid(), s.getTicks());
+            p.sendMessage(Text.literal("The Null potted you: Strength II, Speed I, Fire Resistance I."), true);
+        } else {
+            p.sendMessage(Text.literal("No Null of yours is close enough (16 blocks)."), true);
+        }
     }
 
     /** True if the player carries a Totem Of Null anywhere in their inventory. */

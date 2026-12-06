@@ -40,5 +40,20 @@ Combat log, damage limits, damage multipliers, TNT minecart ban, item limits, AF
 
 ## Bots and The Totem Of Null
 - Every bot except the Null is hostile to its owner from the moment it spawns (`/bot follow` or `/bot stop` calms it down). Bots do not fight Nulls.
-- The Null never attacks its owner. Armor: netherite with flow trim (netherite), chestplate with flow trim (quartz). The horn's herald wears the same set.
+- The Null never attacks its owner. Armor: netherite with flow trim (netherite) on every piece, with Curse of Vanishing. The horn's herald (the `_________`) wears the same set, but its chestplate has the quartz flow trim.
 - **The Totem Of Null** (`/homebase give totem_of_null`, Totem of Undying with Curse of Vanishing): while it is in your inventory, your Nulls act like tamed dogs: they follow you on foot and attack whoever hits you or whoever you hit (players and bots), and keep at it until that player is dead. When the totem pops, every Null on the server is sent to the void.
+
+## Null buff keybind (G)
+Hold **The Totem Of Null** in your main hand and press **G** (rebindable under Controls, "Null: pot me"). The nearest of your Nulls (within 16 blocks) throws one splash potion at you: **Strength II, Speed I, Fire Resistance I** for 3 minutes. 2 second cooldown. Needs "Unstable SMP" on; the mod must be on the client too (the key is sent over a mod packet).
+
+## More Null keybinds and bot behaviour
+- **H**: the nearest of your Nulls (within 16 blocks) fully mends all your armor (10 second cooldown). Rebindable ("Null: mend my armor").
+- **Remove hearts**: `/homebase heart remove <player> [amount]` takes extra (Heart item) hearts away (default 1); `/homebase heart reset <player>` removes all of them.
+- **Bot armor**: bot armor has Mending. When the worst piece drops under 35%: if a player is within 16 blocks the bot pearls away, then stands still and throws XP bottles until the armor is full. If a player comes within 8 blocks it stops and fights; if the armor is still low afterwards it pearls away and mends again.
+- **Self potions**: every bot throws splash potions on itself (healing at 5 hearts or less, Strength II whenever it runs out), the same way the Null pots its owner.
+- **Movement**: bots turn their head with a limited speed, circle-strafe with short pauses, sprint-jump when running at someone, and look around while idle.
+
+## Bot gear and tactics
+- Every sword, axe and spear has **Sharpness V**; all bot gear has **Unbreaking III + Mending** (the naked bot only gets Sharpness V on its sword).
+- **Mace bots** carry an Elytra (Unbreaking III, Mending) and wind charges that never run out; they launch with a wind charge or fly with the elytra and smash on the way down (needs a fall of more than 2 blocks, like vanilla).
+- **Chorus fruit**: every bot carries chorus fruit. When trapped (low health with no other way out, outnumbered while hurt, or walled in) it eats one to teleport away.

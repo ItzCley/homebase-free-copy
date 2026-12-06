@@ -111,6 +111,15 @@ public class HomebaseServer implements ModInitializer {
                         StrengthManager.set(t, IntegerArgumentType.getInteger(c, "level"));
                         return 1; })))));
 
+            // /homebase heart remove <player> [amount] | reset <player>: takes extra (Heart item) hearts away again
+            root.then(CommandManager.literal("heart")
+                .then(CommandManager.literal("remove").then(CommandManager.argument("target", EntityArgumentType.player())
+                    .executes(c -> removeHearts(c.getSource(), EntityArgumentType.getPlayer(c, "target"), 1))
+                    .then(CommandManager.argument("amount", IntegerArgumentType.integer(1, StrengthManager.MAX_EXTRA_HEARTS))
+                        .executes(c -> removeHearts(c.getSource(), EntityArgumentType.getPlayer(c, "target"), IntegerArgumentType.getInteger(c, "amount"))))))
+                .then(CommandManager.literal("reset").then(CommandManager.argument("target", EntityArgumentType.player())
+                    .executes(c -> removeHearts(c.getSource(), EntityArgumentType.getPlayer(c, "target"), StrengthManager.MAX_EXTRA_HEARTS)))));
+
             // /homebase tp farlands: coordinates of the original Far Lands (needs a Far Lands mod, see README)
             root.then(CommandManager.literal("tp").then(CommandManager.literal("farlands").executes(c -> {
                 ServerPlayerEntity p = c.getSource().getPlayerOrThrow();
@@ -148,6 +157,13 @@ public class HomebaseServer implements ModInitializer {
         for (ItemStack st : stacks) target.giveItemStack(st);
         src.sendFeedback(() -> BotManager.msg("Gave " + target.getNameForScoreboard() + " " + what + "."), true);
         return stacks.size();
+    }
+
+    private static int removeHearts(ServerCommandSource src, ServerPlayerEntity target, int n) {
+        int r = StrengthManager.removeHearts(target, n);
+        target.sendMessage(Text.literal(r == 0 ? "You have no extra hearts." : "You lost " + r + " extra heart(s)."), true);
+        src.sendFeedback(() -> BotManager.msg("Removed " + r + " extra heart(s) from " + target.getNameForScoreboard() + " (" + StrengthManager.hearts(target) + " left)."), true);
+        return r;
     }
 
     private static int strikeAt(ServerCommandSource src, RodType t, Vec3d pos) {

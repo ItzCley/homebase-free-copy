@@ -128,6 +128,7 @@ public final class BotPlayer extends ServerPlayerEntity {
                     case "backward" -> forward = -1;
                     case "left" -> strafe = 1;
                     case "right" -> strafe = -1;
+                    case "straight" -> strafe = 0; // stop strafing but keep walking forward
                     default -> { forward = 0; strafe = 0; }
                 }
             }

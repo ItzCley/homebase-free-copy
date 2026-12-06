@@ -20,6 +20,8 @@ public final class Payloads {
         registered = true;
         PayloadTypeRegistry.playC2S().register(HandshakeC2S.ID, HandshakeC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(ConfigUpdateC2S.ID, ConfigUpdateC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(NullBuffC2S.ID, NullBuffC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(NullMendC2S.ID, NullMendC2S.CODEC);
         PayloadTypeRegistry.playS2C().register(HandshakeS2C.ID, HandshakeS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(ConfigSnapshotS2C.ID, ConfigSnapshotS2C.CODEC);
     }
@@ -40,6 +42,20 @@ public final class Payloads {
         public static final PacketCodec<RegistryByteBuf, HandshakeS2C> CODEC = PacketCodec.tuple(
                 PacketCodecs.BOOLEAN, HandshakeS2C::authorized,
                 PacketCodecs.string(256), HandshakeS2C::message, HandshakeS2C::new);
+        @Override public Id<? extends CustomPayload> getId() { return ID; }
+    }
+
+    /** The G keybind: asks the server to have a Null throw the buff potion at the sender. No data, the server checks everything. */
+    public record NullBuffC2S() implements CustomPayload {
+        public static final Id<NullBuffC2S> ID = id("null_buff_c2s");
+        public static final PacketCodec<RegistryByteBuf, NullBuffC2S> CODEC = PacketCodec.unit(new NullBuffC2S());
+        @Override public Id<? extends CustomPayload> getId() { return ID; }
+    }
+
+    /** The H keybind: asks the server to have a Null mend the sender's armor. */
+    public record NullMendC2S() implements CustomPayload {
+        public static final Id<NullMendC2S> ID = id("null_mend_c2s");
+        public static final PacketCodec<RegistryByteBuf, NullMendC2S> CODEC = PacketCodec.unit(new NullMendC2S());
         @Override public Id<? extends CustomPayload> getId() { return ID; }
     }
 

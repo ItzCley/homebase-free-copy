@@ -55,6 +55,16 @@ public final class StrengthManager {
         return true;
     }
 
+    /** Removes up to {@code n} extra hearts from the player. Returns how many were actually removed. */
+    public static int removeHearts(ServerPlayerEntity p, int n) {
+        int h = hearts(p);
+        int r = Math.max(0, Math.min(h, n));
+        HomebaseServer.CONFIG.setPlayerInt(p.getUuid(), "hearts", h - r);
+        apply(p);
+        if (p.getHealth() > p.getMaxHealth()) p.setHealth(p.getMaxHealth());
+        return r;
+    }
+
     public static void register() {
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (!on() || !(entity instanceof ServerPlayerEntity victim)) return;
