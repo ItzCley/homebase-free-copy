@@ -2,6 +2,7 @@ package dev.homebase.server.bot;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import dev.homebase.server.items.NullTotem;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.block.BlockState;
@@ -39,7 +40,7 @@ public final class BotManager {
 
     private static final class Bot {
         final String name, owner; final Type type;
-        Mode mode = Mode.FOLLOW;
+        Mode mode = Mode.ATTACK; // hostile by default; /bot follow|stop still override
         boolean joined, moving;
         int age, busy, life = -1, totems, totemDelay;
         int attackCd, appleCd, pearlCd, windCd, healCd, webCd;
@@ -328,6 +329,22 @@ public final class BotManager {
         });
     }
 
+    /** The Totem Of Null popped: every Null (and the herald) falls into the void. Returns how many there were. */
+    public static int voidNulls(MinecraftServer s) {
+        TASKS.clear(); // Nulls that are still stepping out of a portal never arrive
+        int n = 0;
+        for (Bot b : new ArrayList<>(BOTS.values())) {
+            if (b.type != Type.NULL) continue;
+            n++;
+            ServerPlayerEntity p = s.getPlayerManager().getPlayer(b.name);
+            if (p == null) continue;
+            ServerWorld w = (ServerWorld) p.getEntityWorld();
+            w.spawnParticles(ParticleTypes.REVERSE_PORTAL, p.getX(), p.getY() + 1, p.getZ(), 60, 0.4, 0.8, 0.4, 0.2);
+            p.teleport(w, p.getX(), w.getBottomY() - 80, p.getZ(), Set.of(), p.getYaw(), p.getPitch(), true);
+        }
+        return n;
+    }
+
     public static int clear(MinecraftServer s) {
         int n = BOTS.size();
         for (Bot b : BOTS.values()) { act(s, b, "kill"); removeWater(b); }
@@ -350,8 +367,9 @@ public final class BotManager {
     private static void equip(MinecraftServer s, Bot b) {
         run(s, "gamemode survival " + b.name);
         if (b.herald) {
-            // only a chestplate with quartz trim, and a Dream horn
-            slot(s, b, "armor.chest", "minecraft:netherite_chestplate[trim={pattern:\"minecraft:flow\",material:\"minecraft:quartz\"}]");
+            // full netherite with flow trim (netherite; the chestplate is quartz), and a Dream horn
+            String[][] set = {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}};
+            for (String[] a : set) slot(s, b, "armor." + a[0], "minecraft:netherite_" + a[1] + "[enchantments=" + armorEnchants(a[0]) + "," + nullTrim(a[0]) + "]");
             hotbar(s, b, WEAPON, "minecraft:goat_horn[instrument=\"minecraft:dream_goat_horn\"]");
             act(s, b, "hotbar " + WEAPON);
             return;
@@ -372,7 +390,7 @@ public final class BotManager {
             String[][] armor = {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}};
             for (String[] a : armor) {
                 String extra = "[enchantments=" + armorEnchants(a[0]);
-                if (b.type == Type.NULL) extra += ",trim={pattern:\"minecraft:flow\",material:\"minecraft:netherite\"}";
+                if (b.type == Type.NULL) extra += "," + nullTrim(a[0]);
                 slot(s, b, "armor." + a[0], "minecraft:" + m + "_" + a[1] + extra + "]");
             }
         }
@@ -393,6 +411,11 @@ public final class BotManager {
             else if (b.totems > 0) { offhand(s, b, "totem_of_undying"); b.totems--; }
         }
         act(s, b, "hotbar " + WEAPON);
+    }
+
+    /** Null armour trim: flow pattern, netherite material everywhere except the chestplate (quartz). */
+    private static String nullTrim(String piece) {
+        return "trim={pattern:\"minecraft:flow\",material:\"minecraft:" + (piece.equals("chest") ? "quartz" : "netherite") + "\"}";
     }
 
     private static String armorEnchants(String piece) {
@@ -436,7 +459,7 @@ public final class BotManager {
                 equip(s, b);
                 if (b.type == Type.NULL) b.skinWait = 20;
                 ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
-                if (owner != null && !b.herald) owner.sendMessage(msg(b.name + " (" + b.type.id() + ", normal) is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
+                if (owner != null && !b.herald) owner.sendMessage(msg(b.name + " (" + b.type.id() + (b.type == Type.NULL ? ", on your side" : ", hostile") + ") is here. /bot follow|attack|shield|jump|walk|run|stop, /bot slayer attack (after everyone), or /bot for the menu."), false);
                 continue;
             }
             if (b.life > 0 && --b.life == 0) { act(s, b, "kill"); removeWater(b); it.remove(); continue; }
@@ -541,16 +564,34 @@ public final class BotManager {
 
     private static void fight(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w) {
         ServerPlayerEntity target = null;
-        double best = 64 * 64;
-        for (ServerPlayerEntity p : s.getPlayerManager().getPlayerList()) {
-            String n = p.getNameForScoreboard();
-            if (p == bot || n.equals(b.owner) || p.getEntityWorld() != w || p.isSpectator() || p.isCreative() || !p.isAlive()) continue;
-            Bot other = BOTS.get(n);
-            if (other != null && (b.type != Type.SLAYER || other.owner.equals(b.owner) && other.type == Type.SLAYER)) continue;
-            double d = bot.squaredDistanceTo(p);
-            if (d < best) { best = d; target = p; }
+        double best = 64 * 64; // distance (squared) from this bot to the target
+        // A Null guards its owner while the owner carries the Totem Of Null
+        ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
+        boolean guard = b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive() && NullTotem.has(owner);
+        if (guard) {
+            // dog mechanic: fight whoever hit the owner, or whoever the owner hit; otherwise stay at the owner's side
+            target = dogTarget(owner, bot);
+            if (target != null) best = bot.squaredDistanceTo(target);
+            if (bot.squaredDistanceTo(owner) > 12 * 12)
+                bot.teleport(w, owner.getX(), owner.getY(), owner.getZ(), Set.of(), bot.getYaw(), bot.getPitch(), true);
+        } else {
+            for (ServerPlayerEntity p : s.getPlayerManager().getPlayerList()) {
+                String n = p.getNameForScoreboard();
+                if (p == bot || p.getEntityWorld() != w || p.isSpectator() || !p.isAlive()) continue;
+                boolean isOwner = n.equals(b.owner);
+                if (isOwner && b.type == Type.NULL) continue; // a Null never fights its owner
+                if (p.isCreative() && !isOwner) continue;      // the owner stays a target even in creative
+                Bot other = BOTS.get(n);
+                if (other != null && (b.type != Type.SLAYER || other.owner.equals(b.owner) && other.type == Type.SLAYER)) continue;
+                double d = bot.squaredDistanceTo(p);
+                if (d < best) { best = d; target = p; }
+            }
         }
-        if (target == null) { chase(s, b, false); return; }
+        if (target == null) {
+            if (guard && bot.squaredDistanceTo(owner) > 25) { look(bot, owner); chase(s, b, true); }
+            else chase(s, b, false);
+            return;
+        }
         double dist = Math.sqrt(best);
         float health = bot.getHealth();
         boolean skilled = b.type == Type.MAFIA || b.type == Type.HARD || b.type == Type.SLAYER || b.type == Type.NULL || b.type == Type.STACKED;
@@ -656,6 +697,21 @@ public final class BotManager {
         act(s, b, "unsprint"); // sprint reset for extra knockback on the next hit
         if (skilled && dist < 2.4 && RANDOM.nextBoolean()) act(s, b, "move backward"); // s-tap to keep spacing
         b.resprint = 2 + RANDOM.nextInt(2);
+    }
+
+    /** The player the owner was last hit by, or last hit, within the last 10 seconds (like a tamed wolf). */
+    private static ServerPlayerEntity dogTarget(ServerPlayerEntity owner, ServerPlayerEntity bot) {
+        net.minecraft.entity.LivingEntity[] c = {
+            owner.age - owner.getLastAttackedTime() < 200 ? owner.getAttacker() : null,
+            owner.age - owner.getLastAttackTime() < 200 ? owner.getAttacking() : null };
+        for (net.minecraft.entity.LivingEntity e : c) {
+            if (!(e instanceof ServerPlayerEntity p) || p == bot || p == owner || !p.isAlive() || p.isSpectator() || p.isCreative()) continue;
+            if (p.getEntityWorld() != bot.getEntityWorld() || p.squaredDistanceTo(owner) > 24 * 24) continue;
+            Bot other = BOTS.get(p.getNameForScoreboard());
+            if (other != null && other.type == Type.NULL) continue;
+            return p;
+        }
+        return null;
     }
 
     /** Scripted flight: climb wearing the elytra, swap to the chestplate, steer down and smash. */

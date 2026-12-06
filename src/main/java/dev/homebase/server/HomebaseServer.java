@@ -37,6 +37,8 @@ public class HomebaseServer implements ModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("homebase");
     public static ConfigStore CONFIG;
     public static OwnerAuth AUTH;
+    /** Current server (needed to look up registries, e.g. enchantments, when items are created). */
+    public static volatile net.minecraft.server.MinecraftServer SERVER;
 
     private static boolean ownerOrConsole(ServerCommandSource src) {
         return src.getEntity() == null || (src.getPlayer() != null && AUTH.isOwner(src.getPlayer()));
@@ -52,6 +54,9 @@ public class HomebaseServer implements ModInitializer {
         OrbitalEvents.register();
         BotManager.register();
         AbilityEvents.register();
+        dev.homebase.server.items.NullTotem.register();
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(srv -> SERVER = srv);
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(srv -> SERVER = null);
         StrengthManager.register();
         dev.homebase.server.features.ServerFeatures.register();
 

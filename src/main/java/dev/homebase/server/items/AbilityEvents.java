@@ -35,7 +35,7 @@ public final class AbilityEvents {
             if (world.isClient() || !(player instanceof ServerPlayerEntity sp) || !(world instanceof ServerWorld sw)) return ActionResult.PASS;
             ItemStack stack = player.getStackInHand(hand);
             AbilityItem item = AbilityItem.of(stack);
-            if (item == null) return ActionResult.PASS;
+            if (item == null || item == AbilityItem.TOTEM_OF_NULL) return ActionResult.PASS; // the totem is passive
             boolean unstable = item == AbilityItem.NULL_HORN;
             if (!on(unstable ? "unstable_smp" : "strength_smp")) return ActionResult.PASS;
             if (sp.getItemCooldownManager().isCoolingDown(stack)) return ActionResult.FAIL;

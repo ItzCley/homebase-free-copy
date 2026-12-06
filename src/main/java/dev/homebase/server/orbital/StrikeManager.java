@@ -23,7 +23,7 @@ import java.util.List;
  */
 public final class StrikeManager {
     public static final int DELAY_TICKS = 10; // 0.5 s as documented for the real cannon
-    private static final int NUKE_LAYERS = 10, NUKE_RADIUS = 5;
+    private static final int NUKE_LAYERS = 6, NUKE_RADIUS = 5, NUKE_FUSE = 15; // ~480 TNT, all lit on the same tick
 
     private record Pending(ServerWorld world, Vec3d pos, RodType type, int[] left) {}
     private static final List<Pending> PENDING = new ArrayList<>();
@@ -52,7 +52,7 @@ public final class StrikeManager {
             if (--p.left()[0] > 0) continue;
             it.remove();
             switch (p.type()) {
-                case NUKE -> RIPPLES.add(new Ripple(p.world(), p.pos(), false));
+                case NUKE -> nuke(p.world(), p.pos());
                 case NULL_PEARL_CANNON -> RIPPLES.add(new Ripple(p.world(), p.pos(), true));
                 case STAB -> stab(p.world(), p.pos());
                 case RAILGUN -> railgun(p.world(), p.pos());
@@ -114,12 +114,17 @@ public final class StrikeManager {
         w.spawnEntity(e); // no owner, so it teleports nobody
     }
 
-    private static void nukeOld(ServerWorld w, Vec3d c) {
+    /**
+     * Every TNT is spawned on the same tick with the same fuse, so the whole stack goes off in one blast
+     * (a solid disc, NUKE_LAYERS high, centred on the hook).
+     */
+    private static void nuke(ServerWorld w, Vec3d c) {
         for (int layer = 0; layer < NUKE_LAYERS; layer++)
             for (int dx = -NUKE_RADIUS; dx <= NUKE_RADIUS; dx++)
                 for (int dz = -NUKE_RADIUS; dz <= NUKE_RADIUS; dz++)
                     if (dx * dx + dz * dz <= NUKE_RADIUS * NUKE_RADIUS)
-                        tnt(w, c.x + dx, c.y + 1 + layer, c.z + dz, 1);
+                        tnt(w, c.x + dx, c.y + 1 + layer, c.z + dz, NUKE_FUSE);
+        w.playSound(null, BlockPos.ofFloored(c), SoundEvents.ENTITY_TNT_PRIMED, SoundCategory.HOSTILE, 4f, 0.6f);
     }
 
     private static void stab(ServerWorld w, Vec3d c) {
