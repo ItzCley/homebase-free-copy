@@ -86,15 +86,14 @@ public final class StrikeManager {
             double rad = 3.0 * (ring + 1);
             int n = (int) (rad * 2);
             double offset = ring * 0.37; // each ring is turned a little, like the picture
-            // the Null Ender Pearl Cannon: one pearl in each of the 4 inner rings carries a Null, it appears where that pearl lands
-            int carrier = r.pearls && r.owner != null && ring < 4 ? (int) (Math.random() * n) : -1;
+            // the Null Ender Pearl Cannon: every second pearl in every ring carries a Null (about 108 in all), it appears where that pearl lands
             for (int i = 0; i < n; i++) {
                 double a = offset + Math.PI * 2 * i / n;
                 double x = r.at.x + Math.cos(a) * rad, z = r.at.z + Math.sin(a) * rad;
                 r.world.spawnParticles(ParticleTypes.END_ROD, x, r.at.y + 0.3, z, 1, 0, 0, 0, 0);
                 if (r.pearls) {
                     pearl(r.world, x, r.at.y + DROP_HEIGHT, z);
-                    if (i == carrier) BotManager.summonFromPearl(r.world, new Vec3d(x, r.at.y, z), r.owner, 16);
+                    if (r.owner != null && i % 2 == 0) BotManager.summonFromPearl(r.world, new Vec3d(x, r.at.y, z), r.owner, 16 + i % 6);
                 }
                 else tnt(r.world, x, r.at.y + DROP_HEIGHT, z, 45);
             }

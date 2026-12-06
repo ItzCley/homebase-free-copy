@@ -70,7 +70,7 @@ Hold **The Totem Of Null** in your main hand and press **G** (rebindable under C
 - From the mace PvP video: wind charge launch = right click and jump on the same tick (the bots do that), stun slam = axe hit and mace hit on the same tick (the bots now do both on the same tick instead of one tick apart), spear reach hits and the elytra/wind charge combos.
 
 ## Null Ender Pearl Cannon, idle behaviour
-- **Null Ender Pearl Cannon**: in each of the 4 inner pearl rings one pearl carries a Null. Where that pearl lands, a Null appears (portal particles and teleport sound) on the side of the player who used the rod. At most 9 Nulls per player.
+- **Null Ender Pearl Cannon**: every second pearl in every ring carries a Null (about 108 Nulls). Where a pearl lands, a Null appears (portal particles and teleport sound). There is no limit.
 - **Idle bots**: when nothing is going on (no player to fight) bots stroll around in a 4 to 12 block radius, pause and look around, and jump over small obstacles. As soon as there is a target they sprint again.
 - **Idle Nulls** walk around their owner (3 to 6 blocks away, circling on to a new angle each time) and run over to the owner when they are more than 8 blocks away.
 

@@ -782,12 +782,11 @@ public final class BotManager {
         return n;
     }
 
-    /** The Null Ender Pearl Cannon: a Null appears (portal particles, teleport sound) where one of its pearls lands. At most 9 Nulls per player. */
+    /** The Null Ender Pearl Cannon: a Null appears (portal particles, teleport sound) where one of its pearls lands. No limit on how many Nulls. */
     public static void summonFromPearl(ServerWorld w, Vec3d around, String owner, int delay) {
-        if (nullCount(owner) >= 9) return;
         later(delay, () -> {
             MinecraftServer s = w.getServer();
-            if (s.getPlayerManager().getPlayer(owner) == null || nullCount(owner) >= 9) return;
+            if (s.getPlayerManager().getPlayer(owner) == null) return;
             Vec3d at = groundSpot(w, around.x, around.y, around.z);
             if (at == null) at = around;
             w.spawnParticles(ParticleTypes.PORTAL, at.x, at.y + 1, at.z, 60, 0.4, 0.8, 0.4, 0.5);
