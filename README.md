@@ -57,3 +57,9 @@ Hold **The Totem Of Null** in your main hand and press **G** (rebindable under C
 - Every sword, axe and spear has **Sharpness V**; all bot gear has **Unbreaking III + Mending** (the naked bot only gets Sharpness V on its sword).
 - **Mace bots** carry an Elytra (Unbreaking III, Mending) and wind charges that never run out; they launch with a wind charge or fly with the elytra and smash on the way down (needs a fall of more than 2 blocks, like vanilla).
 - **Chorus fruit**: every bot carries chorus fruit. When trapped (low health with no other way out, outnumbered while hurt, or walled in) it eats one to teleport away.
+
+## Mace PvP (based on the common PvP guides)
+- Mace build: **Breach IV + Wind Burst III + Unbreaking III + Mending** (Breach cuts armor, Wind Burst launches the bot back up for chained smashes; Density can not be combined with Breach).
+- Wind charge launch or elytra dive, then a smash on the way down: only with a real fall (more than 2 blocks) and a ready attack cooldown. After a smash Wind Burst throws the bot back up and it smashes again.
+- If you are in the air over a bot it no longer spins or circles under you: it keeps its yaw, stands still and waits (mace bots launch up after you with a wind charge). If you drop on it with a mace it steps out of the landing spot first.
+- A bot turns on whoever hit it in the last 5 seconds, even when someone else is closer. Nulls do the same (their owner never counts).

@@ -46,7 +46,7 @@ public final class BotManager {
         String skin;
         java.util.UUID lock; // the player a guarding Null is hunting until they die
         int attackCd, appleCd, pearlCd, windCd, healCd, webCd, ownerPotCd, turtleCd;
-        int mendTicks, mendWait, mendCd, selfPotCd, hopCd, glanceCd; // armour mending, self potions, human-like movement
+        int mendTicks, mendWait, mendCd, selfPotCd, hopCd, glanceCd, dodgeTicks, dodgeCd; // armour mending, self potions, human-like movement
         Vec3d glance;
         // limited supplies, never refilled once they run out
         int heals = 5, buffs = 2, chorus = 6, chorusCd;
@@ -70,9 +70,11 @@ public final class BotManager {
 
     private record Task(int[] left, Runnable action) {}
     private static final class Gate {
-        final ServerWorld world; final List<BlockPos> placed = new ArrayList<>(); int left;
+        final ServerWorld world; final Map<BlockPos, BlockState> placed = new LinkedHashMap<>(); int left; // position -> what was there before
         Gate(ServerWorld world, int left) { this.world = world; this.left = left; }
     }
+    /** PvP mace build: Breach IV (cuts armour), Wind Burst III (launches back up for chained smashes). Density can not be combined with Breach. */
+    private static final String MACE_ENCHANTS = "{\"minecraft:breach\":4,\"minecraft:wind_burst\":3,\"minecraft:unbreaking\":3,\"minecraft:mending\":1}";
     /** Elytra for the mace bots: Unbreaking III + Mending. */
     private static final String ELYTRA = "minecraft:elytra[enchantments={\"minecraft:unbreaking\":3,\"minecraft:mending\":1}]";
     private static final String HERALD_NAME = "_________";
@@ -318,29 +320,34 @@ public final class BotManager {
         return Math.abs(d.x) > Math.abs(d.z) ? new Vec3d(Math.signum(d.x), 0, 0) : new Vec3d(0, 0, Math.signum(d.z));
     }
 
-    /** A temporary 4x6 nether portal (opening 2 wide, 4 tall). It only fills empty space, so nothing in the world is destroyed. */
+    /**
+     * A temporary vanilla-looking nether portal: obsidian frame 4 wide x 5 tall, opening 2 wide x 3 tall, standing on the
+     * ground with the bottom row of the frame in the ground. Whatever it replaces (grass, dirt, plants, ...) is put back
+     * when it closes. Chests and other block entities, and unbreakable blocks, are never touched.
+     */
     private static void openGate(ServerWorld w, Vec3d at, Vec3d f, int ticks) {
         boolean alongZ = Math.abs(f.x) > 0.5;
         BlockState portal = Blocks.NETHER_PORTAL.getDefaultState()
             .with(NetherPortalBlock.AXIS, alongZ ? Direction.Axis.Z : Direction.Axis.X);
         BlockPos base = BlockPos.ofFloored(at);
         Gate gate = new Gate(w, ticks);
-        for (int y = -1; y <= 4; y++) for (int i = -1; i <= 2; i++) {
+        for (int y = -1; y <= 3; y++) for (int i = -1; i <= 2; i++) {
             BlockPos pos = alongZ ? base.add(0, y, i) : base.add(i, y, 0);
-            if (!w.getBlockState(pos).isAir()) continue;
-            boolean frame = y == -1 || y == 4 || i == -1 || i == 2;
+            BlockState old = w.getBlockState(pos);
+            if (w.getBlockEntity(pos) != null || old.getHardness(w, pos) < 0) continue;
+            boolean frame = y == -1 || y == 3 || i == -1 || i == 2;
             // flags 18: send to players, but no neighbour updates, so the portal does not pop
             w.setBlockState(pos, frame ? Blocks.OBSIDIAN.getDefaultState() : portal, 18);
-            gate.placed.add(pos);
+            gate.placed.put(pos.toImmutable(), old);
         }
         GATES.add(gate);
         w.spawnParticles(ParticleTypes.REVERSE_PORTAL, at.x, at.y + 1.5, at.z, 80, 0.8, 1.2, 0.8, 0.1);
     }
 
     private static void closeGate(Gate g) {
-        for (BlockPos pos : g.placed) {
-            BlockState now = g.world.getBlockState(pos);
-            if (now.isOf(Blocks.OBSIDIAN) || now.isOf(Blocks.NETHER_PORTAL)) g.world.setBlockState(pos, Blocks.AIR.getDefaultState(), 18);
+        for (Map.Entry<BlockPos, BlockState> e : g.placed.entrySet()) {
+            BlockState now = g.world.getBlockState(e.getKey());
+            if (now.isOf(Blocks.OBSIDIAN) || now.isOf(Blocks.NETHER_PORTAL)) g.world.setBlockState(e.getKey(), e.getValue(), 18);
         }
     }
 
@@ -555,7 +562,10 @@ public final class BotManager {
         double dx = at.x - bot.getX(), dy = at.y - bot.getEyeY(), dz = at.z - bot.getZ();
         float yaw = (float) (Math.atan2(dz, dx) * 180.0 / Math.PI) - 90f;
         float pitch = (float) (-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * 180.0 / Math.PI);
-        float ny = bot.getYaw() + net.minecraft.util.math.MathHelper.clamp(net.minecraft.util.math.MathHelper.wrapDegrees(yaw - bot.getYaw()), -maxStep, maxStep);
+        // straight above / below: the yaw to the target is meaningless and flips every tick (the bot spins), so keep it
+        boolean overhead = dx * dx + dz * dz < 0.8 * 0.8;
+        float ny = overhead ? bot.getYaw()
+            : bot.getYaw() + net.minecraft.util.math.MathHelper.clamp(net.minecraft.util.math.MathHelper.wrapDegrees(yaw - bot.getYaw()), -maxStep, maxStep);
         float np = bot.getPitch() + net.minecraft.util.math.MathHelper.clamp(pitch - bot.getPitch(), -maxStep * 0.6f, maxStep * 0.6f);
         bot.setYaw(ny);
         bot.setPitch(net.minecraft.util.math.MathHelper.clamp(np, -90f, 90f));
@@ -578,6 +588,15 @@ public final class BotManager {
             act(s, b, "jump once");
             b.hopCd = 8 + RANDOM.nextInt(18);
         }
+    }
+
+    /** The player who hit this bot within the last 5 seconds (other bots, the Null's owner, creative players and spectators do not count). */
+    private static ServerPlayerEntity attackerOf(Bot b, ServerPlayerEntity bot, ServerWorld w) {
+        if (!(bot.getAttacker() instanceof ServerPlayerEntity p) || bot.age - bot.getLastAttackedTime() > 100) return null;
+        if (p == bot || !p.isAlive() || p.isSpectator() || p.isCreative() || p.getEntityWorld() != w) return null;
+        String name = p.getNameForScoreboard();
+        if (BOTS.containsKey(name) || b.type == Type.NULL && name.equals(b.owner)) return null;
+        return bot.squaredDistanceTo(p) <= 64 * 64 ? p : null;
     }
 
     /** Players (not bots) this bot would fight within {@code range} blocks. */
@@ -674,7 +693,7 @@ public final class BotManager {
             chestplate(s, b);
             hotbar(s, b, WEAPON, "minecraft:netherite_sword[enchantments=" + weaponEnchants(b) + "]");
             if (b.rank >= 4) hotbar(s, b, GAPPLE, "minecraft:enchanted_golden_apple 4");
-            if (b.rank == 5) hotbar(s, b, MACE, "minecraft:mace[enchantments={\"minecraft:density\":4,\"minecraft:wind_burst\":1,\"minecraft:unbreaking\":3,\"minecraft:mending\":1}]");
+            if (b.rank == 5) hotbar(s, b, MACE, "minecraft:mace[enchantments=" + MACE_ENCHANTS + "]");
             act(s, b, "hotbar " + WEAPON);
             return;
         }
@@ -699,7 +718,7 @@ public final class BotManager {
             hotbar(s, b, WIND, "minecraft:wind_charge " + (b.type == Type.MACE ? 64 : 16));
             hotbar(s, b, WATER, "minecraft:water_bucket");
             hotbar(s, b, WEB, "minecraft:cobweb 8");
-            if (hasMace(b.type)) hotbar(s, b, MACE, "minecraft:mace[enchantments={\"minecraft:density\":3,\"minecraft:wind_burst\":1,\"minecraft:unbreaking\":3,\"minecraft:mending\":1}]");
+            if (hasMace(b.type)) hotbar(s, b, MACE, "minecraft:mace[enchantments=" + MACE_ENCHANTS + "]");
             hotbar(s, b, AXE, "minecraft:" + m + "_axe[enchantments=" + weaponEnchants(b) + "]");
             if (b.type == Type.NULL) offhand(s, b, NULL_SHIELD); // Nulls carry a shield instead of totems
             else if (b.totems > 0) { offhand(s, b, "totem_of_undying"); b.totems--; }
@@ -808,7 +827,7 @@ public final class BotManager {
 
     private static void think(MinecraftServer s, Bot b, ServerPlayerEntity bot) {
         b.cartCd--; b.flyCd--; b.invisCd--;
-        b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--; b.ownerPotCd--; b.turtleCd--; b.mendCd--; b.selfPotCd--; b.chorusCd--;
+        b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--; b.ownerPotCd--; b.turtleCd--; b.mendCd--; b.selfPotCd--; b.chorusCd--; b.dodgeCd--;
         // after an attribute swap, go back to the sword
         if (b.swapBack > 0 && --b.swapBack == 0 && b.busy <= 0) act(s, b, "hotbar " + WEAPON);
         // sprint reset (w-tap) finishes here
@@ -907,13 +926,14 @@ public final class BotManager {
         // A Null guards its owner while the owner carries the Totem Of Null
         ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
         boolean guard = b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive() && NullTotem.has(owner);
+        ServerPlayerEntity attacker = attackerOf(b, bot, w); // whoever hit this bot in the last 5 seconds
         if (guard) {
             // dog mechanic: fight whoever hit the owner, or whoever the owner hit; otherwise stay at the owner's side
             // once it has picked a player it keeps going until that player is dead
             ServerPlayerEntity locked = b.lock == null ? null : s.getPlayerManager().getPlayer(b.lock);
             if (b.lock != null && (locked == null || !locked.isAlive())) { b.lock = null; locked = null; }
             if (locked != null && (locked.getEntityWorld() != w || locked.isSpectator() || locked.isCreative())) locked = null;
-            target = locked != null ? locked : dogTarget(owner, bot);
+            target = attacker != null ? attacker : locked != null ? locked : dogTarget(owner, bot);
             if (target != null) { b.lock = target.getUuid(); best = bot.squaredDistanceTo(target); }
         } else {
             for (ServerPlayerEntity p : s.getPlayerManager().getPlayerList()) {
@@ -927,6 +947,8 @@ public final class BotManager {
                 double d = bot.squaredDistanceTo(p);
                 if (d < best) { best = d; target = p; }
             }
+            // a different player hit us: turn on them instead of staying on the nearest one
+            if (attacker != null) { target = attacker; best = bot.squaredDistanceTo(attacker); }
         }
         if (target == null) {
             if (guard && bot.squaredDistanceTo(owner) > 25) { smoothLook(bot, new Vec3d(owner.getX(), owner.getEyeY(), owner.getZ()), 20f); chase(s, b, true); hop(s, b, bot, true); }
@@ -936,6 +958,8 @@ public final class BotManager {
         double dist = Math.sqrt(best);
         float health = bot.getHealth();
         boolean skilled = b.type == Type.MAFIA || b.type == Type.HARD || b.type == Type.SLAYER || b.type == Type.NULL || b.type == Type.STACKED;
+        double hd = Math.hypot(target.getX() - bot.getX(), target.getZ() - bot.getZ()); // distance on the ground plane
+        boolean above = target.getY() - bot.getY() > 2.0;                              // the target is in the air over us
 
         if (b.flyTicks <= 0 && chorus(s, b, bot, w, dist, health)) return;
         if (b.flyTicks > 0) { fly(s, b, bot, target, dist); return; }
@@ -975,8 +999,25 @@ public final class BotManager {
         }
         if (b.type != Type.NAKED && b.type != Type.MAFIA && useSupplies(s, b, bot, w, target, dist, health)) { b.critWait = 0; return; }
 
-        // turn toward the target over a few ticks instead of snapping, with a little error
-        double miss = skilled ? 0.08 : 0.22;
+        // a mace player is dropping on us: leave the landing spot (his smash misses, then we hit back) instead of standing under him
+        if (b.dodgeTicks > 0) {
+            if (--b.dodgeTicks == 0) { act(s, b, "stop"); b.moving = false; b.strafe = ""; }
+            else { smoothLook(bot, new Vec3d(target.getX(), target.getEyeY(), target.getZ()), 38f); return; }
+        }
+        if (b.dodgeCd <= 0 && target.getMainHandStack().isOf(Items.MACE) && target.fallDistance > 2.5
+                && target.getVelocity().y < -0.3 && target.getY() > bot.getY() + 1.0 && hd < 5.5) {
+            b.dodgeTicks = 12;
+            b.dodgeCd = 50;
+            act(s, b, "unsprint");
+            act(s, b, "move backward");
+            act(s, b, "move " + (RANDOM.nextBoolean() ? "left" : "right"));
+            b.moving = false;
+            b.strafe = "";
+            return;
+        }
+
+        // turn toward the target over a few ticks instead of snapping, with a little error (none when he is overhead)
+        double miss = hd < 1.5 ? 0 : skilled ? 0.08 : 0.22;
         Vec3d want = new Vec3d(
             target.getX() + (RANDOM.nextDouble() - 0.5) * miss,
             target.getEyeY() - 0.25 + (RANDOM.nextDouble() - 0.5) * miss,
@@ -985,9 +1026,10 @@ public final class BotManager {
             : b.aim.add(want.subtract(b.aim).multiply(skilled ? 0.7 : 0.45));
         smoothLook(bot, b.aim, skilled ? 38f : 24f); // limited turn speed, like a mouse
         // combo spacing: stay at the edge of reach instead of walking into the target
-        chase(s, b, dist > 2.6);
-        strafe(s, b, dist < 5, skilled);
-        hop(s, b, bot, dist > 4.5);
+        // target in the air over us: do not run in circles under him, wait for him to come down
+        chase(s, b, above ? hd > 2.5 : dist > 2.6);
+        strafe(s, b, dist < 5 && !(above && hd < 4), skilled);
+        hop(s, b, bot, !above && dist > 4.5);
 
         double reach = b.type == Type.SPEAR ? 4.2 : 3.0;
         boolean falling = !bot.isOnGround() && bot.getVelocity().y < -0.1;
@@ -1024,7 +1066,7 @@ public final class BotManager {
             return;
         }
         // falling: attribute swap from sword to mace for the smash
-        if (kit && canMace(b) && falling && bot.fallDistance > 2.0) {
+        if (kit && canMace(b) && falling && bot.fallDistance > 2.0 && b.attackCd <= 3) {
             swapHit(s, b, MACE);
             return;
         }
