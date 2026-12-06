@@ -36,6 +36,12 @@ public final class NullTotem {
         ServerLifecycleEvents.SERVER_STOPPED.register(s -> { SEEN.clear(); BUFF_USED.clear(); MEND_USED.clear(); TURTLE_USED.clear(); });
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullBuffC2S.ID, (payload, ctx) -> buff(ctx.player()));
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullMendC2S.ID, (payload, ctx) -> mend(ctx.player()));
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.NullFormationC2S.ID, (payload, ctx) -> {
+            ServerPlayerEntity p = ctx.player();
+            MinecraftServer s = p.getEntityWorld().getServer();
+            if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
+            p.sendMessage(Text.literal(BotManager.toggleFormation(s, p)), true);
+        });
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullTurtleC2S.ID, (payload, ctx) -> turtle(ctx.player()));
     }
 

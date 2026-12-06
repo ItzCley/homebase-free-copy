@@ -1040,6 +1040,7 @@ public final class BotManager {
     private static void tick(MinecraftServer s) {
         BotPlayer.flushLeaving(s);
         tickEvents();
+        rebuildFormation();
         Iterator<Bot> it = BOTS.values().iterator();
         while (it.hasNext()) {
             Bot b = it.next();
@@ -1168,6 +1169,8 @@ public final class BotManager {
             return;
         }
 
+        if (b.type == Type.NULL && !b.herald && FORMATION.contains(b.owner) && formation(s, b, bot, w)) return;
+
         switch (b.mode) {
             case STOP, SHIELD -> { if (b.mode == Mode.SHIELD && b.age % 20 == 0) act(s, b, "use continuous"); }
             case JUMP -> { if (b.age % 12 == 0) act(s, b, "jump once"); }
@@ -1217,6 +1220,11 @@ public final class BotManager {
                 }
                 double d = bot.squaredDistanceTo(p);
                 if (d < best) { best = d; target = p; }
+            }
+            // a Null goes after whoever hit its owner (or whoever the owner is fighting), even without the Totem Of Null
+            if (b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive()) {
+                ServerPlayerEntity ot = dogTarget(owner, bot);
+                if (ot != null) { target = ot; best = bot.squaredDistanceTo(ot); }
             }
             // a different player hit us: turn on them instead of staying on the nearest one
             if (attacker != null) { target = attacker; best = bot.squaredDistanceTo(attacker); }
@@ -1383,6 +1391,60 @@ public final class BotManager {
             return p;
         }
         return null;
+    }
+
+    // ---------- Null formation (J key) ----------
+
+    private static final Set<String> FORMATION = new HashSet<>();
+    private static final Map<String, Integer> SLOT = new HashMap<>();
+
+    /** J keybind: the owner's Nulls follow in ranks behind the owner, or go back to normal. Returns the message for the action bar. */
+    public static String toggleFormation(MinecraftServer s, ServerPlayerEntity owner) {
+        String key = owner.getNameForScoreboard();
+        int n = nullCount(key);
+        if (FORMATION.remove(key)) {
+            for (Bot b : BOTS.values()) if (b.type == Type.NULL && !b.herald && b.owner.equals(key)) { act(s, b, "stop"); b.moving = false; }
+            return "Formation off: the Nulls are free again.";
+        }
+        if (n == 0) return "You have no Nulls.";
+        FORMATION.add(key);
+        return "Formation on: " + n + " Null(s) are following you. Press J again to turn it off.";
+    }
+
+    private static void rebuildFormation() {
+        SLOT.clear();
+        if (FORMATION.isEmpty()) return;
+        Map<String, Integer> next = new HashMap<>();
+        for (Bot b : BOTS.values()) {
+            if (b.type != Type.NULL || b.herald || !FORMATION.contains(b.owner)) continue;
+            int k = next.merge(b.owner, 1, Integer::sum) - 1;
+            SLOT.put(b.name, k);
+        }
+    }
+
+    /** Ranks of 8 behind the owner, 1.8 blocks apart sideways and 2 blocks apart front to back; each Null walks to its own spot. */
+    private static boolean formation(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w) {
+        ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
+        Integer k = SLOT.get(b.name);
+        if (owner == null || k == null || owner.getEntityWorld() != w || !owner.isAlive()) return false;
+        if (attackerOf(b, bot, w) != null || dogTarget(owner, bot) != null) return false; // someone attacked: leave the formation and fight
+        double yaw = Math.toRadians(owner.getYaw());
+        Vec3d fwd = new Vec3d(-Math.sin(yaw), 0, Math.cos(yaw));
+        Vec3d right = new Vec3d(-fwd.z, 0, fwd.x);
+        int cols = 8, row = k / cols;
+        double col = (k % cols) - (cols - 1) / 2.0;
+        Vec3d spot = new Vec3d(owner.getX(), 0, owner.getZ()).subtract(fwd.multiply(2.5 + row * 2.0)).add(right.multiply(col * 1.8));
+        double d = Math.hypot(spot.x - bot.getX(), spot.z - bot.getZ());
+        if (d > 1.0) {
+            smoothLook(bot, new Vec3d(spot.x, bot.getEyeY(), spot.z), 25f);
+            act(s, b, d > 5 ? "sprint" : "unsprint");
+            act(s, b, "move forward");
+            b.moving = true;
+        } else {
+            chase(s, b, false);
+            smoothLook(bot, new Vec3d(bot.getX() + fwd.x * 10, bot.getEyeY(), bot.getZ() + fwd.z * 10), 12f);
+        }
+        return true;
     }
 
     /** True while the player is off the ground (jumping, falling, gliding), not in water and not on a ladder. */

@@ -82,3 +82,5 @@ Hold **The Totem Of Null** in your main hand and press **G** (rebindable under C
 
 ## Wraith bots
 `/bot spawn wraith` spawns an elytra fighter: it takes off with a real elytra and firework rockets, then either flies through you with a spear or dives with a mace. `/bot spawn wraith null` is the same bot dressed as a Null (black skin, green rib trims). Bots now fight Nulls and Nulls fight them; the Null that heals or pots you is picked at random and has to run over to you.
+
+Press **J** to make your Nulls follow you in ranks behind you; press J again to turn it off.

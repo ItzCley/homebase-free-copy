@@ -23,6 +23,7 @@ public final class Payloads {
         PayloadTypeRegistry.playC2S().register(NullBuffC2S.ID, NullBuffC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(NullMendC2S.ID, NullMendC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(NullTurtleC2S.ID, NullTurtleC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(NullFormationC2S.ID, NullFormationC2S.CODEC);
         PayloadTypeRegistry.playS2C().register(HandshakeS2C.ID, HandshakeS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(ConfigSnapshotS2C.ID, ConfigSnapshotS2C.CODEC);
     }
@@ -64,6 +65,13 @@ public final class Payloads {
     public record NullTurtleC2S() implements CustomPayload {
         public static final Id<NullTurtleC2S> ID = id("null_turtle_c2s");
         public static final PacketCodec<RegistryByteBuf, NullTurtleC2S> CODEC = PacketCodec.unit(new NullTurtleC2S());
+        @Override public Id<? extends CustomPayload> getId() { return ID; }
+    }
+
+    /** The J keybind: turns the Null formation (the Nulls follow the sender in ranks) on or off. */
+    public record NullFormationC2S() implements CustomPayload {
+        public static final Id<NullFormationC2S> ID = id("null_formation_c2s");
+        public static final PacketCodec<RegistryByteBuf, NullFormationC2S> CODEC = PacketCodec.unit(new NullFormationC2S());
         @Override public Id<? extends CustomPayload> getId() { return ID; }
     }
 
