@@ -33,14 +33,28 @@ public final class NullTotem {
 
     public static void register() {
         ServerTickEvents.END_SERVER_TICK.register(NullTotem::tick);
-        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { SEEN.clear(); BUFF_USED.clear(); MEND_USED.clear(); TURTLE_USED.clear(); CALM_USED.clear(); });
+        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { SEEN.clear(); BUFF_USED.clear(); MEND_USED.clear(); TURTLE_USED.clear(); CALM_USED.clear(); FORMATION_USED.clear(); });
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullBuffC2S.ID, (payload, ctx) -> buff(ctx.player()));
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullMendC2S.ID, (payload, ctx) -> mend(ctx.player()));
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullTurtleC2S.ID, (payload, ctx) -> turtle(ctx.player()));
         ServerPlayNetworking.registerGlobalReceiver(Payloads.NullCalmC2S.ID, (payload, ctx) -> calm(ctx.player()));
+        ServerPlayNetworking.registerGlobalReceiver(Payloads.NullFormationC2S.ID, (payload, ctx) -> formation(ctx.player()));
     }
 
     private static final Map<UUID, Integer> CALM_USED = new HashMap<>();
+    private static final Map<UUID, Integer> FORMATION_USED = new HashMap<>();
+
+    /** J keybind: toggles a defensive ring formation for the player's Nulls (not the herald). No totem needed. */
+    private static void formation(ServerPlayerEntity p) {
+        MinecraftServer s = p.getEntityWorld().getServer();
+        if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
+        Integer last = FORMATION_USED.get(p.getUuid());
+        if (last != null && s.getTicks() - last < 10) return;
+        FORMATION_USED.put(p.getUuid(), s.getTicks());
+        boolean on = BotManager.toggleFormation(s, p);
+        p.sendMessage(Text.literal(on ? "Your Nulls form a ring around you, shields up. Press J again to release them."
+            : "Your Nulls break formation."), true);
+    }
 
     /** K keybind: toggles calm for the player's bots. No totem needed. */
     private static void calm(ServerPlayerEntity p) {

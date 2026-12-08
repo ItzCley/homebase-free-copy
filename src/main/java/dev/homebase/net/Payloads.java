@@ -24,6 +24,7 @@ public final class Payloads {
         PayloadTypeRegistry.playC2S().register(NullMendC2S.ID, NullMendC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(NullTurtleC2S.ID, NullTurtleC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(NullCalmC2S.ID, NullCalmC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(NullFormationC2S.ID, NullFormationC2S.CODEC);
         PayloadTypeRegistry.playS2C().register(HandshakeS2C.ID, HandshakeS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(ConfigSnapshotS2C.ID, ConfigSnapshotS2C.CODEC);
     }
@@ -72,6 +73,13 @@ public final class Payloads {
     public record NullCalmC2S() implements CustomPayload {
         public static final Id<NullCalmC2S> ID = id("null_calm_c2s");
         public static final PacketCodec<RegistryByteBuf, NullCalmC2S> CODEC = PacketCodec.unit(new NullCalmC2S());
+        @Override public Id<? extends CustomPayload> getId() { return ID; }
+    }
+
+    /** The J keybind: toggles a defensive ring formation for the sender's Nulls (not the herald). */
+    public record NullFormationC2S() implements CustomPayload {
+        public static final Id<NullFormationC2S> ID = id("null_formation_c2s");
+        public static final PacketCodec<RegistryByteBuf, NullFormationC2S> CODEC = PacketCodec.unit(new NullFormationC2S());
         @Override public Id<? extends CustomPayload> getId() { return ID; }
     }
 

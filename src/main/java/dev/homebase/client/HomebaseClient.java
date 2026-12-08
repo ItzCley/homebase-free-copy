@@ -38,10 +38,16 @@ public class HomebaseClient implements ClientModInitializer {
         // K: toggle calm, every bot stops fighting and just walks around (Nulls stay near you)
         KeyBinding nullCalm = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.homebase.null_calm", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_K, KeyBinding.Category.MISC));
+        // J: toggle formation, your Nulls form a ring around you with shields up
+        KeyBinding nullFormation = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.homebase.null_formation", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_J, KeyBinding.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (nullCalm.wasPressed())
                 if (mc.currentScreen == null && mc.player != null && ClientPlayNetworking.canSend(Payloads.NullCalmC2S.ID))
                     ClientPlayNetworking.send(new Payloads.NullCalmC2S());
+            while (nullFormation.wasPressed())
+                if (mc.currentScreen == null && mc.player != null && ClientPlayNetworking.canSend(Payloads.NullFormationC2S.ID))
+                    ClientPlayNetworking.send(new Payloads.NullFormationC2S());
             while (open.wasPressed()) if (mc.currentScreen == null && mc.player != null) mc.setScreen(new HomebaseScreen());
             while (nullBuff.wasPressed())
                 if (mc.currentScreen == null && mc.player != null && ClientPlayNetworking.canSend(Payloads.NullBuffC2S.ID))

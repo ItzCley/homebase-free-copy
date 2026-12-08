@@ -37,6 +37,7 @@ public final class BotManager {
 
     // hotbar slots, numbered 1-9
     private static final int WEAPON = 1, GAPPLE = 2, PEARL = 3, WIND = 4, HEAL = 5, WATER = 6, WEB = 7, MACE = 8, AXE = 9, ROCKET = 9;
+    private static final int HORN = HEAL; // the herald's sword now lives in WEAPON, so his horn moves here (he has no tnt minecart to clash with)
 
     private static final class Bot {
         final String name, owner; final Type type;
@@ -57,6 +58,9 @@ public final class BotManager {
         Vec3d aim;
         int stun, skinWait;
         boolean herald, guarding;
+        boolean general; // a Null General: redstone-trimmed chestplate, always bodyguards the owner (there are always 2)
+        boolean formation; double formAngle; // J: holding a ring around the owner
+        boolean hunting; UUID huntTarget; String fetchItem; // commander ("_________") chat orders: kill / fetch
         int hornWait = 40;
         Vec3d forward;
         int stepOut, leaveWait; // walking out of a portal; ticks until the herald walks back into his
@@ -105,6 +109,7 @@ public final class BotManager {
     private static final List<Task> TASKS = new ArrayList<>();
     /** Owners who pressed K: all of their bots stop fighting and just walk around. */
     private static final Set<String> CALM = new HashSet<>();
+    private static final Set<String> FORMATION = new HashSet<>();
     private static final List<Gate> GATES = new ArrayList<>();
     private static final Random RANDOM = new Random();
     // gray banner with: masoned, base gradient, gradient, bend, white roundel, indented bordure
@@ -255,6 +260,23 @@ public final class BotManager {
             if (!b.joined) continue;
             act(s, b, "stop");
             act(s, b, "hotbar " + WEAPON);
+        }
+        return on;
+    }
+
+    /** J: the owner's Nulls (not the herald) form a ring around the owner, shields up. Press again to release them. */
+    public static boolean toggleFormation(MinecraftServer s, ServerPlayerEntity owner) {
+        String key = owner.getNameForScoreboard();
+        boolean on = FORMATION.add(key);
+        if (!on) FORMATION.remove(key);
+        List<Bot> mine = new ArrayList<>();
+        for (Bot b : BOTS.values()) if (b.type == Type.NULL && !b.herald && b.owner.equals(key)) mine.add(b);
+        int n = mine.size();
+        for (int i = 0; i < n; i++) {
+            Bot b = mine.get(i);
+            b.formation = on;
+            b.formAngle = i * (2 * Math.PI / n);
+            if (!on && b.joined) { act(s, b, "stop"); b.guarding = false; b.moving = false; b.wanderTo = null; }
         }
         return on;
     }
@@ -843,6 +865,36 @@ public final class BotManager {
         return n;
     }
 
+    /** A few of the owner's Nulls always stay close and guard, whether or not they are carrying the Totem Of Null:
+     *  4 close escorts once the owner has 20 or more Nulls, 2 once they have 3 or more, none below that. */
+    private static boolean isBodyguard(Bot b) {
+        if (b.type != Type.NULL || b.herald) return false;
+        if (b.general) return true; // the 2 Null Generals always protect the owner
+        int total = nullCount(b.owner);
+        int want = total >= 20 ? 4 : total >= 3 ? 2 : 0;
+        if (want == 0) return false;
+        List<String> names = new ArrayList<>();
+        for (Bot o : BOTS.values()) if (o.type == Type.NULL && !o.herald && o.owner.equals(b.owner)) names.add(o.name);
+        Collections.sort(names);
+        return names.indexOf(b.name) < want;
+    }
+
+    /** A bodyguard Null: stays within a few blocks of the owner and jumps on anyone who hits them, totem or not. */
+    private static void bodyguardTick(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerPlayerEntity owner) {
+        ServerWorld w = (ServerWorld) owner.getEntityWorld();
+        ServerPlayerEntity attacker = attackerOf(b, owner, w); // someone just hit the owner: fight() picks this target up next tick
+        if (attacker != null) { b.hunting = true; b.huntTarget = attacker.getUuid(); return; }
+        double d2 = bot.squaredDistanceTo(owner);
+        if (d2 > 4 * 4) {
+            smoothLook(bot, new Vec3d(owner.getX(), owner.getEyeY(), owner.getZ()), 18f);
+            chase(s, b, true);
+            hop(s, b, bot, d2 > 36);
+            return;
+        }
+        chase(s, b, false);
+        idleLook(bot, b);
+    }
+
     /** The Null Ender Pearl Cannon: a Null appears (portal particles, teleport sound) where one of its pearls lands. No limit on how many Nulls. */
     public static void summonFromPearl(ServerWorld w, Vec3d around, String owner, int delay) {
         later(delay, () -> {
@@ -873,6 +925,8 @@ public final class BotManager {
     /** Nothing to fight: bots stroll around and look about; a Null walks around its owner. */
     private static void idle(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w, ServerPlayerEntity owner) {
         boolean withOwner = b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive();
+        if (withOwner && b.formation) { formationTick(s, b, bot, owner); return; } // J: hold the ring instead of ambling
+        if (withOwner && !b.herald && isBodyguard(b)) { bodyguardTick(s, b, bot, owner); return; } // always a few close bodyguards
         if (withOwner && bot.squaredDistanceTo(owner) > 64) { // far from the owner: run over
             b.wanderTo = null;
             if (b.walking) { b.walking = false; act(s, b, "sprint"); }
@@ -914,6 +968,25 @@ public final class BotManager {
         if (spot == null) { b.wanderWait = 15; return; }
         b.wanderTo = spot;
         b.wanderTime = 160;
+    }
+
+    /** J: hold a spot on the ring around the owner, facing outward, shield up (nothing to fight right now). */
+    private static void formationTick(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerPlayerEntity owner) {
+        double radius = 4.5;
+        Vec3d target = new Vec3d(owner.getX() + Math.cos(b.formAngle) * radius, owner.getY(), owner.getZ() + Math.sin(b.formAngle) * radius);
+        double d2 = bot.squaredDistanceTo(target);
+        if (d2 > 2.0) {
+            if (b.guarding) { act(s, b, "stop"); b.guarding = false; }
+            smoothLook(bot, new Vec3d(target.x, bot.getEyeY(), target.z), 20f);
+            chase(s, b, true);
+            hop(s, b, bot, d2 > 36);
+            return;
+        }
+        chase(s, b, false);
+        Vec3d outward = new Vec3d(bot.getX() - owner.getX(), 0, bot.getZ() - owner.getZ());
+        if (outward.lengthSquared() < 0.01) outward = new Vec3d(Math.cos(b.formAngle), 0, Math.sin(b.formAngle));
+        smoothLook(bot, new Vec3d(bot.getX() + outward.x, bot.getEyeY(), bot.getZ() + outward.z), 12f);
+        if (!b.guarding) { act(s, b, "use continuous"); b.guarding = true; }
     }
 
     /** Players (not bots) this bot would fight within {@code range} blocks. */
@@ -994,12 +1067,22 @@ public final class BotManager {
             run(s, "effect give " + b.name + " minecraft:fire_resistance infinite 0 true");
         }
         if (b.herald) {
-            // full netherite with flow trim (the chestplate is quartz: only the herald has that), and a Dream horn
+            // full netherite with flow trim (the chestplate is quartz: only the herald has that)
             String[][] set = {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}};
             for (String[] a : set) slot(s, b, "armor." + a[0], "minecraft:netherite_" + a[1] + "[enchantments=" + armorEnchants(a[0]) + "," + nullTrim(a[0], true) + "]");
-            hotbar(s, b, WEAPON, "minecraft:goat_horn[instrument=\"minecraft:dream_goat_horn\"]");
-            hotbar(s, b, ROCKET, ROCKETS); // for his elytra flights
-            act(s, b, "hotbar " + WEAPON);
+            // a real kit now that he can be ordered to fight: sword, mace, the usual Null supplies and a shield
+            hotbar(s, b, WEAPON, "minecraft:netherite_sword[enchantments=" + weaponEnchants(b) + "]");
+            hotbar(s, b, MACE, "minecraft:mace[enchantments=" + MACE_ENCHANTS + "]");
+            hotbar(s, b, GAPPLE, "minecraft:golden_apple 8");
+            hotbar(s, b, PEARL, "minecraft:ender_pearl 6");
+            hotbar(s, b, WATER, "minecraft:water_bucket");
+            hotbar(s, b, WEB, "minecraft:cobweb 8");
+            hotbar(s, b, WIND, "minecraft:wind_charge 16");
+            hotbar(s, b, ROCKET, ROCKETS); // for his elytra flights (shares the slot with nothing else: he never uses an axe)
+            hotbar(s, b, HORN, "minecraft:goat_horn[instrument=\"minecraft:dream_goat_horn\"]");
+            offhand(s, b, NULL_SHIELD);
+            stash(s, b);
+            act(s, b, "hotbar " + HORN); // horn ready in hand for the summoning blow; equip() switches him to WEAPON once he lands as a companion
             return;
         }
         if (b.type == Type.MAFIA) {
@@ -1023,7 +1106,7 @@ public final class BotManager {
             String[][] armor = {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}};
             for (String[] a : armor) {
                 String extra = "[enchantments=" + armorEnchants(a[0], b.type == Type.NULL); // the Null's armour has Curse of Vanishing
-                if (b.type == Type.NULL) extra += "," + nullTrim(a[0], false);
+                if (b.type == Type.NULL) extra += "," + nullTrim(a[0], b.general ? "redstone" : "netherite");
                 else if (b.type == Type.WRAITH) extra += "," + wraithTrim(b);
                 slot(s, b, "armor." + a[0], "minecraft:" + m + "_" + a[1] + extra + "]");
             }
@@ -1066,7 +1149,13 @@ public final class BotManager {
     }
 
     private static String nullTrim(String piece, boolean quartzChest) {
-        return "trim={pattern:\"minecraft:flow\",material:\"minecraft:" + (quartzChest && piece.equals("chest") ? "quartz" : "netherite") + "\"}";
+        return nullTrim(piece, quartzChest ? "quartz" : "netherite");
+    }
+
+    /** Flow trim, netherite everywhere except the chestplate, which can be a different material (quartz for the herald, redstone for a Null General). */
+    private static String nullTrim(String piece, String chestMaterial) {
+        String material = piece.equals("chest") ? chestMaterial : "netherite";
+        return "trim={pattern:\"minecraft:flow\",material:\"minecraft:" + material + "\"}";
     }
 
     /** Sharpness V on every sword, axe and spear; Unbreaking III and Mending too, except for the naked bot. */
@@ -1152,12 +1241,15 @@ public final class BotManager {
                 if (b.hornWait > 0) {
                     p.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, here.add(b.forward.multiply(8)).add(0, 1.6, 0));
                     if (--b.hornWait == 0) {
+                        act(s, b, "hotbar " + HORN);
                         act(s, b, "use once");
                         Vec3d f = b.forward;
                         String owner = b.owner;
                         later(40, () -> nullsArrive(w, here, f, owner));
                         b.leaveWait = 110; // the Nulls are out after about 90 ticks, then he goes back into the portal
                     }
+                } else if (b.hunting) { // ordered to kill someone: he fights for real instead of just watching
+                    think(s, b, p);
                 } else if (b.companion) {
                     companion(s, b, p);
                 } else if (b.leaveWait > 0 && --b.leaveWait == 0) {
@@ -1259,7 +1351,17 @@ public final class BotManager {
         ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
         boolean guard = b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive() && NullTotem.has(owner);
         ServerPlayerEntity attacker = attackerOf(b, bot, w); // whoever hit this bot in the last 5 seconds
-        if (guard) {
+        if (b.hunting) {
+            // the commander ("_________") ordered this Null (or the commander himself) to go after someone specific;
+            // this overrides the usual nearest-enemy search until that target is dead, gone, or the order is called off
+            ServerPlayerEntity locked = b.huntTarget == null ? null : s.getPlayerManager().getPlayer(b.huntTarget);
+            if (locked == null || !locked.isAlive() || locked.getEntityWorld() != w || locked.isSpectator() || locked.isCreative()) {
+                b.hunting = false; b.huntTarget = null;
+                idle(s, b, bot, w, owner); // the order is done: go back to watching / guarding / escorting
+                return;
+            }
+            target = locked; best = bot.squaredDistanceTo(locked);
+        } else if (guard) {
             // dog mechanic: fight whoever hit the owner, or whoever the owner hit; otherwise stay at the owner's side
             // once it has picked a player it keeps going until that player is dead
             ServerPlayerEntity locked = b.lock == null ? null : s.getPlayerManager().getPlayer(b.lock);
@@ -1403,7 +1505,7 @@ public final class BotManager {
             return;
         }
         // shield up: swap to the axe and hit on the same tick (after a short reaction time)
-        if (kit && b.type != Type.MAFIA && !flier(b) && b.blockSeen >= (skilled ? 3 : 8)) {
+        if (kit && b.type != Type.MAFIA && !b.herald && !flier(b) && b.blockSeen >= (skilled ? 3 : 8)) {
             swapHit(s, b, AXE);
             if (canMace(b) && falling && bot.fallDistance > 2.0) swapHit(s, b, MACE); // stun slam: axe, then the mace on the same tick
             b.blockSeen = 0;
@@ -1617,6 +1719,7 @@ public final class BotManager {
             return;
         }
         boolean called = m.contains("commander") || m.contains(HERALD_NAME);
+        if (called && commanderOrder(s, sender, h, m)) return;
         if (!called && RANDOM.nextInt(100) >= 70) return;
         String reply = replyTo(m);
         later(25 + RANDOM.nextInt(40), () -> {
@@ -1626,6 +1729,174 @@ public final class BotManager {
             h.chatLook = 80;
             h.chatCd = 1200 + RANDOM.nextInt(1800);
         });
+    }
+
+    /** owner name -> the player a "kill" order sent the Nulls after, so "commander, stop" knows who to call off. */
+    private static final Map<String, UUID> COMMANDER_HUNT = new HashMap<>();
+
+    private static void heraldSay(MinecraftServer s, int delay, String text) {
+        later(delay, () -> { ServerPlayerEntity hp = s.getPlayerManager().getPlayer(HERALD_NAME); if (hp != null) chat(s, hp, text); });
+    }
+
+    /** Whoever the player is currently looking at, for "kill that" / "kill them" style orders. */
+    private static ServerPlayerEntity lookTarget(ServerPlayerEntity sender) {
+        Vec3d eye = sender.getCameraPosVec(1f);
+        Vec3d look = sender.getRotationVec(1f).normalize();
+        ServerPlayerEntity best = null;
+        double bestDot = Math.cos(Math.toRadians(25));
+        for (ServerPlayerEntity p : sender.getEntityWorld().getServer().getPlayerManager().getPlayerList()) {
+            if (p == sender || p.getEntityWorld() != sender.getEntityWorld()) continue;
+            Vec3d to = p.getBoundingBox().getCenter().subtract(eye);
+            double dist = to.length();
+            if (dist > 50 || dist < 0.1) continue;
+            double dot = to.normalize().dotProduct(look);
+            if (dot > bestDot) { bestDot = dot; best = p; }
+        }
+        return best;
+    }
+
+    /**
+     * "commander" chat orders. Returns true if the message was one of these (whether or not it could be carried out),
+     * so the generic chit-chat reply in onChat() does not also fire.
+     */
+    private static boolean commanderOrder(MinecraftServer s, ServerPlayerEntity sender, Bot h, String m) {
+        if (m.contains("stand down") || m.contains("stop")) { commanderStop(s, h); return true; }
+        if (m.contains("circle") && (m.contains("around") || m.contains("form") || m.contains("me"))) {
+            boolean on = toggleFormation(s, sender);
+            heraldSay(s, 15, on ? "Forming up around you." : "Breaking formation.");
+            return true;
+        }
+        java.util.regex.Matcher km = java.util.regex.Pattern.compile(
+            "\\b(?:kill|attack|take out|get rid of)\\b(?:\\s+(?:that|them|him|her|it|this|me))?(?:\\s+([a-zA-Z0-9_]{2,16}))?").matcher(m);
+        if (km.find()) {
+            commanderKill(s, sender, h, km.group(1));
+            return true;
+        }
+        java.util.regex.Matcher fm = java.util.regex.Pattern.compile(
+            "\\b(?:get|bring|fetch|give)\\s+me\\s+(?:an?|some|the)?\\s*([a-z0-9_ ]{2,30})").matcher(m);
+        if (fm.find()) { commanderFetch(s, sender, h, fm.group(1).trim()); return true; }
+        java.util.regex.Matcher bm = java.util.regex.Pattern.compile(
+            "\\b(?:build|construct)\\s+(?:me\\s+)?(?:an?|the)?\\s*([a-z0-9_ ]{2,30})").matcher(m);
+        if (bm.find()) { commanderBuild(s, sender, h, bm.group(1).trim()); return true; }
+        return false;
+    }
+
+    /** "commander, stop [them]" / "commander, stand down": calls off whatever kill order is in effect, they go back to watching. */
+    private static void commanderStop(MinecraftServer s, Bot h) {
+        UUID ordered = COMMANDER_HUNT.remove(h.owner);
+        if (ordered == null) { heraldSay(s, 15, "Nothing to call off."); return; }
+        for (Bot b : BOTS.values()) {
+            if (!b.owner.equals(h.owner) || b.type != Type.NULL) continue;
+            if (b.hunting && ordered.equals(b.huntTarget)) { b.hunting = false; b.huntTarget = null; }
+        }
+        heraldSay(s, 15, "Standing down. We will just watch.");
+    }
+
+    /** "commander, kill/attack <name>" (or "kill that/them", meaning whoever the owner is looking at): sends the owner's
+     *  Nulls (and the commander himself, who is one) after a single target. Bodyguards stay put. Never a Null. */
+    private static void commanderKill(MinecraftServer s, ServerPlayerEntity sender, Bot h, String who) {
+        ServerPlayerEntity target = who == null ? lookTarget(sender) : null;
+        if (target == null && who != null) {
+            for (ServerPlayerEntity p : s.getPlayerManager().getPlayerList()) {
+                String n = p.getNameForScoreboard();
+                if (n.equalsIgnoreCase(who) || n.toLowerCase(Locale.ROOT).contains(who.toLowerCase(Locale.ROOT))) { target = p; break; }
+            }
+        }
+        if (target == null) { heraldSay(s, 20, "I do not see anyone to go after."); return; }
+        if (target.getNameForScoreboard().equals(h.owner)) { heraldSay(s, 20, "I will not turn on you."); return; }
+        if (target.getNameForScoreboard().equals(HERALD_NAME)) return;
+        Bot targetBot = BOTS.get(target.getNameForScoreboard());
+        if (targetBot != null && targetBot.type == Type.NULL) { heraldSay(s, 20, "I will not raise a hand against a Null."); return; }
+        UUID targetId = target.getUuid();
+        String name = target.getNameForScoreboard();
+        COMMANDER_HUNT.put(h.owner, targetId);
+        int sent = 0;
+        for (Bot b : BOTS.values()) {
+            if (!b.owner.equals(h.owner) || b.type != Type.NULL) continue; // this also catches the herald: he is typed NULL too
+            if (!b.herald && isBodyguard(b)) continue; // bodyguards stay on the owner, not sent off
+            b.hunting = true; b.huntTarget = targetId;
+            if (b.herald && b.cState != 0) endCompanionFlight(s, b);
+            sent++;
+        }
+        heraldSay(s, 15 + RANDOM.nextInt(15), sent > 1 ? "On it. We are going after " + name + "."
+            : "On it. " + name + " will not see it coming.");
+    }
+
+    /** "commander, get/bring/fetch me a/an/some <item>": he runs over and hands it to the owner. */
+    private static void commanderFetch(MinecraftServer s, ServerPlayerEntity sender, Bot h, String phrase) {
+        String normalized = phrase.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9 ]", "").trim().replace(' ', '_');
+        if (normalized.isEmpty()) return;
+        net.minecraft.item.Item item = net.minecraft.registry.Registries.ITEM.get(net.minecraft.util.Identifier.of("minecraft", normalized));
+        if (item == net.minecraft.item.Items.AIR && normalized.endsWith("s"))
+            item = net.minecraft.registry.Registries.ITEM.get(net.minecraft.util.Identifier.of("minecraft", normalized.substring(0, normalized.length() - 1)));
+        if (item == net.minecraft.item.Items.AIR) { heraldSay(s, 20, "I do not know what that is."); return; }
+        if (h.restockCd > 0 && !h.restock) { heraldSay(s, 20, "Give me a moment, I just restocked you."); return; }
+        h.fetchItem = net.minecraft.registry.Registries.ITEM.getId(item).toString();
+        h.restock = true; h.restockWait = 0; h.chatLook = 0;
+        heraldSay(s, 10 + RANDOM.nextInt(15), "Coming right up.");
+    }
+
+    /** "commander, build/construct [me] a <wall/tower/platform/bridge/house>": a simple preset structure near the owner. */
+    private static void commanderBuild(MinecraftServer s, ServerPlayerEntity sender, Bot h, String phrase) {
+        String m = phrase.toLowerCase(Locale.ROOT);
+        String kind = m.contains("tower") ? "tower"
+            : m.contains("house") || m.contains("home") || m.contains("shelter") ? "house"
+            : m.contains("bridge") ? "bridge"
+            : m.contains("wall") ? "wall"
+            : m.contains("platform") || m.contains("floor") ? "platform" : null;
+        if (kind == null) { heraldSay(s, 20, "I can build a wall, a tower, a platform, a bridge or a house, say which."); return; }
+        String ownerName = h.owner;
+        heraldSay(s, 20, "On it.");
+        later(30 + RANDOM.nextInt(20), () -> {
+            ServerPlayerEntity owner = s.getPlayerManager().getPlayer(ownerName);
+            ServerPlayerEntity hp = s.getPlayerManager().getPlayer(HERALD_NAME);
+            if (owner == null || hp == null) return;
+            ServerWorld w = (ServerWorld) owner.getEntityWorld();
+            Vec3d f = cardinal(owner.getYaw());
+            Vec3d spot = groundSpot(w, owner.getX() + f.x * 5, owner.getY(), owner.getZ() + f.z * 5);
+            if (spot == null) spot = new Vec3d(owner.getX() + f.x * 5, owner.getY(), owner.getZ() + f.z * 5);
+            buildStructure(w, kind, spot, f);
+            chat(s, hp, "Done.");
+        });
+    }
+
+    /** Fills a box (inclusive on both corners) with a block, skipping block entities and unbreakable blocks (e.g. bedrock). */
+    private static void fill(ServerWorld w, BlockPos a, BlockPos b, BlockState state) {
+        int x0 = Math.min(a.getX(), b.getX()), x1 = Math.max(a.getX(), b.getX());
+        int y0 = Math.min(a.getY(), b.getY()), y1 = Math.max(a.getY(), b.getY());
+        int z0 = Math.min(a.getZ(), b.getZ()), z1 = Math.max(a.getZ(), b.getZ());
+        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) {
+            BlockPos pos = new BlockPos(x, y, z);
+            if (w.getBlockEntity(pos) != null || w.getBlockState(pos).getHardness(w, pos) < 0) continue;
+            w.setBlockState(pos, state, 3);
+        }
+    }
+
+    /** A few simple preset builds for "commander, build me a ___". Rough and quick, not a general construction system. */
+    private static void buildStructure(ServerWorld w, String kind, Vec3d basePos, Vec3d f) {
+        BlockState brick = Blocks.STONE_BRICKS.getDefaultState();
+        BlockState plank = Blocks.OAK_PLANKS.getDefaultState();
+        BlockState air = Blocks.AIR.getDefaultState();
+        BlockPos base = BlockPos.ofFloored(basePos);
+        Vec3d side = new Vec3d(-f.z, 0, f.x);
+        int sx = (int) Math.round(side.x), sz = (int) Math.round(side.z);
+        int fx = (int) Math.round(f.x), fz = (int) Math.round(f.z);
+        switch (kind) {
+            case "wall" -> fill(w, base.add(sx * -3, 0, sz * -3), base.add(sx * 3, 3, sz * 3), brick);
+            case "tower" -> {
+                fill(w, base.add(-1, 0, -1), base.add(1, 11, 1), brick);
+                fill(w, base.add(0, 0, 0), base.add(0, 10, 0), air); // hollow the centre column
+            }
+            case "platform" -> fill(w, base.add(sx * -3 - fx, -1, sz * -3 - fz), base.add(sx * 3 + fx * 10, -1, sz * 3 + fz * 10), brick);
+            case "bridge" -> { for (int i = 0; i <= 14; i++) { BlockPos p = base.add(fx * i, -1, fz * i); fill(w, p.add(sx, 0, sz), p.add(-sx, 0, -sz), brick); } }
+            case "house" -> {
+                fill(w, base.add(-2, 0, -2), base.add(2, 3, 2), plank);
+                fill(w, base.add(-1, 0, -1), base.add(1, 2, 1), air); // hollow it out
+                BlockPos door = base.add(fx * 2, 0, fz * 2);
+                w.setBlockState(door, air, 3);
+                w.setBlockState(door.up(), air, 3);
+            }
+        }
     }
 
     /** One shulker slot: "slot, item id, count, components" (components may be empty). */
@@ -1712,11 +1983,12 @@ public final class BotManager {
             Vec3d at = b.hornAt, f = b.hornDir;
             String ownerName = b.owner;
             act(s, b, "stop");
-            act(s, b, "hotbar " + WEAPON);
+            act(s, b, "hotbar " + HORN);
             b.moving = false;
             bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, new Vec3d(bot.getX(), bot.getEyeY(), bot.getZ()).add(f.multiply(8)));
             act(s, b, "use once");
             later(40, () -> nullsArrive(w, at, f, ownerName));
+            later(41, () -> { Bot again = BOTS.get(HERALD_NAME); if (again != null) act(s, again, "hotbar " + WEAPON); }); // horn back down, sword back up
             return;
         }
         if (b.restock) { // asked for supplies: runs over, then hands them out
@@ -1732,7 +2004,14 @@ public final class BotManager {
             if (++b.restockWait < 20) return;
             b.restockWait = 0; b.restock = false; b.restockCd = 600;
             bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
-            String given = restockOwner(s, owner);
+            String given;
+            if (b.fetchItem != null) { // a "get me a ___" order instead of the usual restock
+                run(s, "give " + owner.getNameForScoreboard() + " " + b.fetchItem + " 1");
+                given = "one " + b.fetchItem.replace("minecraft:", "").replace('_', ' ');
+                b.fetchItem = null;
+            } else {
+                given = restockOwner(s, owner);
+            }
             chat(s, bot, "Here you go: " + given + ".");
             b.chatLook = 40;
             return;
@@ -1750,14 +2029,31 @@ public final class BotManager {
             return;
         }
         boolean sky = bot.isOnGround() && w.isSkyVisible(bot.getBlockPos());
-        if (focus != null && d2 < 14 * 14) { // a fight: he watches it, he does not join in
-            chase(s, b, false);
-            smoothLook(bot, focus.add(0, 1.2, 0), 10f);
-            if (b.cFlyCd <= 0 && sky && RANDOM.nextInt(60) == 0) startCompanionFlight(s, b);
+        boolean escort = NullTotem.has(owner); // carrying the totem: he stays glued to your side instead of roaming or flying off
+        if (!escort) {
+            if (focus != null && d2 < 14 * 14) { // a fight: he watches it, he does not join in
+                chase(s, b, false);
+                smoothLook(bot, focus.add(0, 1.2, 0), 10f);
+                if (b.cFlyCd <= 0 && sky && RANDOM.nextInt(60) == 0) startCompanionFlight(s, b);
+                return;
+            }
+            if (b.cFlyCd <= 0 && sky && d2 < 12 * 12) { startCompanionFlight(s, b); return; }
+        }
+        if (escort) { escortTick(s, b, bot, owner); return; }
+        idle(s, b, bot, w, owner); // walks around the owner, runs over when he gets too far away
+    }
+
+    /** Totem Of Null in hand: the commander stops roaming and flying off, and stays right beside you. */
+    private static void escortTick(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerPlayerEntity owner) {
+        double d2 = bot.squaredDistanceTo(owner);
+        if (d2 > 3 * 3) {
+            smoothLook(bot, new Vec3d(owner.getX(), owner.getEyeY(), owner.getZ()), 20f);
+            chase(s, b, true);
+            hop(s, b, bot, d2 > 36);
             return;
         }
-        if (b.cFlyCd <= 0 && sky && d2 < 12 * 12) { startCompanionFlight(s, b); return; }
-        idle(s, b, bot, w, owner); // walks around the owner, runs over when he gets too far away
+        chase(s, b, false);
+        idleLook(bot, b);
     }
 
     private static void startCompanionFlight(MinecraftServer s, Bot b) {
@@ -2031,7 +2327,7 @@ public final class BotManager {
                 return true;
             }
         }
-        if (hasMace(b.type) && b.windCd <= 0 && bot.isOnGround() && dist < (b.type == Type.MACE ? 6 : 4)) {
+        if (canMace(b) && b.windCd <= 0 && bot.isOnGround() && dist < (b.type == Type.MACE ? 6 : 4)) {
             // launch up; the mace swap happens on the way down
             hotbar(s, b, WIND, "minecraft:wind_charge 16"); // never runs out
             act(s, b, "hotbar " + WIND);
