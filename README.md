@@ -40,7 +40,7 @@ Combat log, damage limits, damage multipliers, TNT minecart ban, item limits, AF
 
 ## Bots and The Totem Of Null
 - Every bot except the Null is hostile to its owner from the moment it spawns (`/bot follow` or `/bot stop` calms it down). Bots do not fight Nulls.
-- The Null never attacks its owner. Armor: netherite with flow trim (netherite) on every piece, with Curse of Vanishing. The horn's herald (the `_________`) wears the same set, but its chestplate has the quartz flow trim.
+- The Null never attacks its owner. Armor: netherite with flow trim (netherite) on every piece, with Curse of Vanishing. The horn's commander (the `_________`) wears the same set, but its chestplate has the quartz flow trim.
 - **The Totem Of Null** (`/homebase give totem_of_null`, Totem of Undying with Curse of Vanishing): while it is in your inventory, your Nulls act like tamed dogs: they follow you on foot and attack whoever hits you or whoever you hit (players and bots), and keep at it until that player is dead. When the totem pops, every Null on the server is sent to the void.
 
 ## Null buff keybind (G)
@@ -65,7 +65,7 @@ Hold **The Totem Of Null** in your main hand and press **G** (rebindable under C
 - A bot turns on whoever hit it in the last 5 seconds, even when someone else is closer. Nulls do the same (their owner never counts).
 
 ## Null horn sequence, deaths, and the mace video
-- The portal opens, the herald (`_________`) appears inside it and **walks out**, blows the horn, and the Nulls appear inside their portals and **walk out** too. After the Nulls are out the herald **walks back into his portal** and is gone.
+- The portal opens, the commander (`_________`) appears inside it and **walks out**, blows the horn, and the Nulls appear inside their portals and **walk out** too. After the Nulls are out the commander **walks back into his portal** and is gone.
 - When a Null dies it leaves the game and a yellow "left the game" message shows in chat (Nulls that are just leaving/despawning stay silent).
 - From the mace PvP video: wind charge launch = right click and jump on the same tick (the bots do that), stun slam = axe hit and mace hit on the same tick (the bots now do both on the same tick instead of one tick apart), spear reach hits and the elytra/wind charge combos.
 
@@ -83,13 +83,13 @@ Hold **The Totem Of Null** in your main hand and press **G** (rebindable under C
 ## Wraith bots
 `/bot spawn wraith` spawns an elytra fighter: it takes off with a real elytra and firework rockets, then either flies through you with a spear or dives with a mace. `/bot spawn wraith null` is the same bot dressed as a Null (black skin, green rib trims). Bots now fight Nulls and Nulls fight them; the Null that heals or pots you is picked at random and has to run over to you.
 
-## K (calm), full mending, End Stone, the herald as a companion
-- **K** (rebindable, "Bots: calm"): toggles calm for all of your bots (`/bot calm` does the same). Calm bots stop fighting and just walk around; Nulls walk around you and stay close. Press K again and they fight again. The herald is not affected.
+## K (calm), full mending, End Stone, the commander as a companion
+- **K** (rebindable, "Bots: calm"): toggles calm for all of your bots (`/bot calm` does the same). Calm bots stop fighting and just walk around; Nulls walk around you and stay close. Press K again and they fight again. The commander is not affected.
 - **Full mending**: **H** now makes the Null throw experience bottles until every armor piece is full (the last scraps are topped up). Bots do the same to themselves: whenever nobody is around (or K is on) they stop and mend in place until their armor is full; in a fight they still only do it when it gets really low.
 - **Null End Stone**: a Null with 5 hearts or less walls itself in (4 sides, 2 high, roof) and heals; while a target is 5 to 16 blocks away it sometimes puts a 3 wide, 2 high wall in front of itself and waits behind it. It opens the cover again before it continues (and when it is healed). After the fight it walks over and mines every End Stone block it placed (nothing drops). The blocks also go away when the Null dies, is cleared or the server stops. Max 36 blocks per Null.
-- **The herald (`_________`) stays**: after the horn he no longer walks back into the portal. He stays near you, walks around you, looks at you and answers in chat when you talk (always when you write "commander", otherwise now and then), speaks now and then, **watches fights** (he never joins), and flies with a real elytra and rockets in circles over you or over the fight, then lands next to you. A second horn use makes him blow the horn again, without a new portal.
-- `/bot spawn herald` spawns him next to you without the horn. `/bot clear` removes him.
-- **Restock**: write "restock", "resupply", "refill" or "supplies" in chat. The herald lands if he is flying, runs over and gives you a **shulker box** with a full kit: netherite armor (flow trim, quartz; the chestplate has the snout trim in quartz), 16 golden apples, 16 ender pearls, 6 healing potions, 32 XP bottles and 32 firework rockets. 30 second cooldown. Edit `restockOwner` in `BotManager.java` to change the kit.
+- **The commander (`_________`) stays**: after the horn he no longer walks back into the portal. He stays near you, walks around you, looks at you and answers in chat when you talk (always when you write "commander", otherwise now and then), speaks now and then, **watches fights** (he never joins), and flies with a real elytra and rockets in circles over you or over the fight, then lands next to you. A second horn use makes him blow the horn again, without a new portal.
+- `/bot spawn commander` spawns him next to you without the horn. `/bot clear` removes him.
+- **Restock**: write "restock", "resupply", "refill" or "supplies" in chat. The commander lands if he is flying, runs over and gives you a **shulker box** with a full kit: netherite armor (flow trim, quartz; the chestplate has the snout trim in quartz), 16 golden apples, 16 ender pearls, 6 healing potions, 32 XP bottles and 32 firework rockets. 30 second cooldown. Edit `restockOwner` in `BotManager.java` to change the kit.
 
 ## Human-like bots, golden apples, fast mending, obsidian trap
 - **No more instant actions**: bots work in small steps with a reaction time of 2-4 ticks. Taking an item out, turning the head (always limited speed, never a snap), then using it. New targets take a few ticks to lock on, jump resets come 1-3 ticks after a hit. The wind charge launch keeps its same-tick right click + jump (that is the real technique).
@@ -97,3 +97,21 @@ Hold **The Totem Of Null** in your main hand and press **G** (rebindable under C
 - **Faster mending**: the pearl-away is shorter, the bot looks down, takes out a bottle and throws one every 3 ticks; every bottle repairs 30 durability on each damaged piece. Full armor in about 2 seconds after the head is down.
 - **Block placing (Null)**: End Stone is placed one block at a time (look, short wait, swing, sound), bottom up, and only against an existing block. Mining takes time too (obsidian longer).
 - **Obsidian trap (Null)**: a target standing still 2-4 blocks away can be walled in with obsidian (4 sides, 2 high, roof), block by block, so a target that moves in time escapes. The Null waits outside for 8-11 s, then opens one block and fights on. The rest is mined after the fight, and everything disappears if the Null dies, is cleared or the server stops.
+
+## Commanders, generals, box formation
+- **Generals**: the first 2 Nulls of an owner are Generals: full netherite armor with flow trim, chestplate flow trim in redstone. Other Nulls have the flow trim in netherite everywhere.
+- **Commanders** (renamed from herald): the plain `_________` is the lead. More are named with a letter: `____A____` ... `____Z____`. `/bot spawn commander` = next free one, `/bot spawn commander W` = `____W____`, `/bot spawn commander 5` = five of them. `/bot commanders <1-27>` sets how many the Null Horn brings (only the lead blows the horn, the Nulls come once). Talk to one with "commander w ..." or his full name; otherwise the lead answers.
+- **Totems vs shields**: commanders fight with totems in the offhand (refilled after a pop); all other Nulls (generals too) only use shields.
+- **Box formation**: J (or "box around me" / "form up" in chat) puts the Nulls on the sides of a square around you, shields up; "circle around me" makes a ring instead. The same word again releases them, the other one switches the shape. While they stand in formation they punch the air whenever you swing your arm.
+
+## Real items, wither cannon, stuck escape, K
+- **Null kit** (real items, used up): sword, axe, shield offhand (Unbreaking III, Mending, no Curse of Vanishing; the armor has no vanishing curse any more), a water bucket, End Stone or Netherrack, obsidian, XP bottles and splash potions for the owner only (6 healing, 2 turtle master, 2 fire resistance, 2 speed, 2 strength). No apples, pearls, cobwebs or mace for normal Nulls.
+- **Potions one by one**: a Null takes the potion out of its inventory, turns, aims (the arc is calculated for the real throw) and throws it; the next potion comes from another Null a second later. G throws strength, speed and fire resistance one after another.
+- **Blocks**: placed with a real block interaction from the inventory, used up; mined blocks go back into the inventory.
+- **Stuck**: a Null that wants to move but does not get anywhere for ~3 s digs through a block in the way, or sidesteps and jumps.
+- **Commanders** fight with sword and mace (wind charge launch, mace slam). **Wither cannon**: say "wither cannons are allowed" to a commander (and "no wither cannons" to stop): a dome of blue soul fire forms above the target and wither skulls rain out of it. Never when you or a Null are within ~10 blocks of the target.
+- **K**: the Nulls stop following you and stand still watching you.
+- **Bridging**: at a gap (3+ blocks of nothing) a Null stops, looks at the edge, places a block and walks onto it, one block at a time (about 0.5 s per block). Without blocks it stays on the edge. Bridges stay.
+
+## Step-by-step actions (v11)
+Swap-hits (the hit follows the swap 1-2 ticks later), cobweb at the target's feet (real cobweb, looked at, placed with an interaction), the TNT-minecart trick (look, swap, rail, cart, back off, jump: each a separate step), the owner's cobweb water rescue (bucket out, look, pour) and armor mending (no more instant top-up: bottles continue until it is really full).
