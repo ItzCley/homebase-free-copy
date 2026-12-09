@@ -49,14 +49,17 @@ public final class BotPlayer extends ServerPlayerEntity {
     /** Edge guard: a bot sneaks and stops at the edge of a drop of 4+ blocks, lava or the void. BotManager turns it off while flying. */
     public volatile boolean edgeSafe = true;
 
-    /** True when the block column at (x, z) is no safe place to step: 4+ blocks of air below, lava, fire, magma, a cactus or the void. */
+    /** True when the block column at (x, z) is no safe place to step: 3+ blocks of air below, lava, fire, magma, a cactus or the void. */
     private boolean dangerousAt(ServerWorld w, double x, double z) {
         int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
         int by = (int) Math.floor(getY() - 0.001); // the block we stand on
         BlockPos.Mutable pos = new BlockPos.Mutable();
-        BlockState feet = w.getBlockState(pos.set(bx, by + 1, bz));
-        if (feet.getFluidState().isIn(FluidTags.LAVA) || feet.isOf(Blocks.FIRE) || feet.isOf(Blocks.SOUL_FIRE)) return true;
-        for (int dy = 0; dy <= 3; dy++) { // a drop of up to 3 blocks does no damage: that is just a step down
+        for (int dy = 1; dy <= 2; dy++) { // feet and head level: never walk into lava, fire, cactus, berry bushes or powder snow
+            BlockState a = w.getBlockState(pos.set(bx, by + dy, bz));
+            if (a.getFluidState().isIn(FluidTags.LAVA) || a.isOf(Blocks.FIRE) || a.isOf(Blocks.SOUL_FIRE) || a.isOf(Blocks.CACTUS)
+                || a.isOf(Blocks.SWEET_BERRY_BUSH) || a.isOf(Blocks.POWDER_SNOW) || a.isOf(Blocks.WITHER_ROSE)) return true;
+        }
+        for (int dy = 0; dy <= 2; dy++) { // careful: only a step down of up to 2 blocks is fine, 3 or more is a real drop
             int y = by - dy;
             if (y < w.getBottomY()) return true;
             BlockState st = w.getBlockState(pos.set(bx, y, bz));

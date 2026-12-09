@@ -44,19 +44,20 @@ public final class NullTotem {
     private static final Map<UUID, Integer> CALM_USED = new HashMap<>();
     private static final Map<UUID, Integer> FORMATION_USED = new HashMap<>();
 
-    /** J keybind: toggles a defensive box formation for the player's Nulls (not the herald). No totem needed. */
+    /** J keybind: swaps their formation between a box and a circle (shift + J releases them) for the player's Nulls (not the herald). No totem needed. */
     private static void formation(ServerPlayerEntity p) {
         MinecraftServer s = p.getEntityWorld().getServer();
         if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
         Integer last = FORMATION_USED.get(p.getUuid());
         if (last != null && s.getTicks() - last < 10) return;
         FORMATION_USED.put(p.getUuid(), s.getTicks());
-        boolean on = BotManager.toggleFormation(s, p);
-        p.sendMessage(Text.literal(on ? "Your Nulls form a box around you, shields up. Press J again to release them."
+        int shape = p.isSneaking() ? BotManager.setFormation(s, p, 0) : BotManager.swapFormation(s, p); // shift + J releases them
+        p.sendMessage(Text.literal(shape == 1 ? "Your Nulls form a box around you. J swaps to a circle, shift + J releases them."
+            : shape == 2 ? "Your Nulls form a circle around you. J swaps to a box, shift + J releases them."
             : "Your Nulls break formation."), true);
     }
 
-    /** K keybind: toggles calm for the player's bots. No totem needed. */
+    /** K keybind: toggles calm for the player's Nulls (other bots keep fighting). No totem needed. */
     private static void calm(ServerPlayerEntity p) {
         MinecraftServer s = p.getEntityWorld().getServer();
         if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
@@ -64,8 +65,8 @@ public final class NullTotem {
         if (last != null && s.getTicks() - last < 10) return;
         CALM_USED.put(p.getUuid(), s.getTicks());
         boolean on = BotManager.toggleCalm(s, p);
-        p.sendMessage(Text.literal(on ? "Bots are calm: they stop fighting and just walk around. Press K again to let them fight."
-            : "Bots can fight again."), true);
+        p.sendMessage(Text.literal(on ? "Your Nulls are calm: they stop fighting and just walk around you. Press K again to let them fight."
+            : "Your Nulls can fight again."), true);
     }
 
     private static final int BUFF_COOLDOWN_TICKS = 40;
