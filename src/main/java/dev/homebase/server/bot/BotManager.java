@@ -81,6 +81,12 @@ public final class BotManager {
         // End Stone cover (Nulls): what this bot placed, so it can mine it again after the fight
         final List<BlockPos> built = new ArrayList<>(); ServerWorld builtWorld;
         int buildCd, mineCd, calmDown, cover; boolean fort, opening;
+        // human pacing: things done one step at a time, blocks placed one by one, reaction times
+        final ArrayDeque<Step> script = new ArrayDeque<>();
+        Vec3d lookGoal; float lookSpeed = 24f;
+        final ArrayDeque<Place> queue = new ArrayDeque<>();
+        int placeWait, lookTries, trap, trapCd, openMax, mineProg, jumpIn, reactWait;
+        BlockPos mineTarget; UUID lastTarget;
         // the herald after the horn stays as a companion: flies around the owner, watches fights, chats
         boolean companion, hornPending, restock; int restockCd, restockWait; Vec3d hornAt, hornDir; int cState, cTick, cFlyCd = 300, chatCd = 1200, chatLook; double cDir = 1;
         Bot(String name, String owner, Type type) {
@@ -91,6 +97,11 @@ public final class BotManager {
     }
 
     private record Task(int[] left, Runnable action) {}
+    private record Place(BlockPos pos, boolean obsidian) {}
+    private static final class Step {
+        int delay; final Runnable run;
+        Step(int delay, Runnable run) { this.delay = delay; this.run = run; }
+    }
     private static final class Gate {
         final ServerWorld world; final Map<BlockPos, BlockState> placed = new LinkedHashMap<>(); int left; // position -> what was there before
         Gate(ServerWorld world, int left) { this.world = world; this.left = left; }
@@ -294,7 +305,7 @@ public final class BotManager {
         int n = 0;
         for (Bot b : BOTS.values()) {
             if (b.herald || only != null && b.type != only) continue;
-            b.mode = m; b.moving = false; b.busy = 0; b.swapBack = 0; b.resprint = 0; b.critWait = 0; b.strafe = ""; n++;
+            b.script.clear(); b.lookGoal = null; b.mode = m; b.moving = false; b.busy = 0; b.swapBack = 0; b.resprint = 0; b.critWait = 0; b.strafe = ""; n++;
             if (b.flyTicks > 0) { b.flyTicks = 0; chestplate(s, b); }
             if (!b.joined) continue;
             act(s, b, "stop");
@@ -742,29 +753,29 @@ public final class BotManager {
         if (b.mendTicks > 0 || b.mendWait > 0) {
             if (ed < 8 && !CALM.contains(b.owner)) { // a player is here: fight, the armour check starts again after a short while
                 b.mendTicks = 0; b.mendWait = 0; b.mendCd = 100; b.mendRounds = 0;
-                act(s, b, "stop"); act(s, b, "hotbar " + WEAPON);
+                act(s, b, "stop");
                 b.moving = false;
-                return false;
-            }
-            if (b.mendWait > 0) { // the pearl is in the air
-                if (--b.mendWait == 0) b.mendTicks = 50;
+                step(b, react(), () -> act(s, b, "hotbar " + WEAPON));
                 return true;
             }
-            if (b.mendTicks % 6 == 2) {
-                hotbar(s, b, HEAL, "minecraft:experience_bottle 1");
-                act(s, b, "hotbar " + HEAL);
-                bot.setPitch(90f);
-                act(s, b, "use once");
+            if (b.mendWait > 0) { // the pearl is in the air
+                if (--b.mendWait == 0) b.mendTicks = 80;
+                return true;
             }
+            // head down (a quick flick), bottle in hand, then one bottle every 3 ticks; every bottle mends the armour a good bit
+            smoothLook(bot, new Vec3d(bot.getX(), bot.getY() - 2, bot.getZ()), 45f);
+            if (!bot.getMainHandStack().isOf(Items.EXPERIENCE_BOTTLE)) {
+                if (!bot.getInventory().getStack(HEAL - 1).isOf(Items.EXPERIENCE_BOTTLE)) hotbar(s, b, HEAL, "minecraft:experience_bottle 64");
+                step(b, react(), () -> act(s, b, "hotbar " + HEAL));
+                return true;
+            }
+            if (bot.getPitch() > 75f && b.mendTicks % 3 == 0) { act(s, b, "use once"); mendStep(bot, 30); }
+            if (armorFraction(bot) >= 0.995f) b.mendTicks = 1;
             if (--b.mendTicks == 0) {
-                // keep throwing bottles until every piece is full (the last scraps are topped up)
-                if (armorFraction(bot) < 0.99f && ++b.mendRounds < 40) b.mendTicks = 50;
-                else {
-                    repairArmor(bot);
-                    b.mendRounds = 0;
-                    act(s, b, "hotbar " + WEAPON);
-                    b.mendCd = 60;
-                }
+                repairArmor(bot); // the last scraps
+                b.mendRounds = 0;
+                step(b, react(), () -> act(s, b, "hotbar " + WEAPON));
+                b.mendCd = 60;
             }
             return true;
         }
@@ -778,12 +789,14 @@ public final class BotManager {
             Vec3d away = new Vec3d(bot.getX() - enemy.getX(), 0, bot.getZ() - enemy.getZ());
             away = away.lengthSquared() < 0.01 ? new Vec3d(1, 0, 0) : away.normalize();
             hotbar(s, b, PEARL, "minecraft:ender_pearl 1");
-            bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, new Vec3d(bot.getX() + away.x * 30, bot.getEyeY() + 9, bot.getZ() + away.z * 30));
-            act(s, b, "hotbar " + PEARL);
-            act(s, b, "use once");
-            b.mendWait = 32;
+            Vec3d aim = new Vec3d(bot.getX() + away.x * 30, bot.getEyeY() + 9, bot.getZ() + away.z * 30);
+            b.lookGoal = aim; b.lookSpeed = 40f;
+            step(b, react(), () -> act(s, b, "hotbar " + PEARL));
+            step(b, turnTicks(bot, aim, 40f) + 1, () -> act(s, b, "use once"));
+            step(b, 3, () -> act(s, b, "hotbar " + WEAPON));
+            b.mendWait = 26;
         } else {
-            b.mendTicks = 50;
+            b.mendTicks = 80;
         }
         return true;
     }
@@ -798,13 +811,16 @@ public final class BotManager {
         act(s, b, "stop");
         b.moving = false;
         b.strafe = "";
-        bot.setPitch(90f);
-        throwPotion(s, w, bot.getX(), bot.getY() + 2.0, bot.getZ(), needHeal
-            ? "potion:\"minecraft:strong_healing\""
-            : "custom_color:11141120,custom_effects:[{id:\"minecraft:strength\",amplifier:1,duration:3600}]");
-        bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+        Vec3d down = new Vec3d(bot.getX(), bot.getY() - 2, bot.getZ());
+        b.lookGoal = down; b.lookSpeed = 45f;
+        step(b, turnTicks(bot, down, 45f) + react(), () -> {
+            throwPotion(s, w, bot.getX(), bot.getY() + 2.0, bot.getZ(), needHeal
+                ? "potion:\"minecraft:strong_healing\""
+                : "custom_color:11141120,custom_effects:[{id:\"minecraft:strength\",amplifier:1,duration:3600}]");
+            bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+        });
+        step(b, 3, () -> {});
         if (needHeal) { b.heals--; b.selfPotCd = 30; } else b.selfPotCd = 60;
-        b.busy = 4;
         return true;
     }
 
@@ -812,6 +828,76 @@ public final class BotManager {
         run(s, String.format(Locale.ROOT,
             "execute in %s run summon minecraft:splash_potion %.2f %.2f %.2f {Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{%s}}},Motion:[0.0,-0.4,0.0]}",
             w.getRegistryKey().getValue(), x, y, z, contents));
+    }
+
+    // ---------- human pacing: steps, reaction time, aiming ----------
+
+    private static void step(Bot b, int delay, Runnable r) { b.script.add(new Step(delay, r)); }
+
+    /** Reaction / key-press time: 2 to 4 ticks (100 to 200 ms). */
+    private static int react() { return 2 + RANDOM.nextInt(3); }
+
+    /** Runs the next queued step when its delay is over, turning the head toward the look goal meanwhile. True while a script is running. */
+    private static boolean runScript(Bot b, ServerPlayerEntity bot) {
+        if (b.script.isEmpty()) { b.lookGoal = null; return false; }
+        if (b.lookGoal != null) smoothLook(bot, b.lookGoal, b.lookSpeed);
+        Step st = b.script.peek();
+        if (st.delay > 0) { st.delay--; return true; }
+        b.script.poll();
+        st.run.run();
+        if (b.script.isEmpty()) b.lookGoal = null;
+        return true;
+    }
+
+    /** Ticks smoothLook needs to face a point. */
+    private static int turnTicks(ServerPlayerEntity bot, Vec3d at, float speed) {
+        double dx = at.x - bot.getX(), dy = at.y - bot.getEyeY(), dz = at.z - bot.getZ();
+        float yaw = (float) (Math.atan2(dz, dx) * 180.0 / Math.PI) - 90f;
+        float pitch = (float) (-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * 180.0 / Math.PI);
+        boolean overhead = dx * dx + dz * dz < 0.8 * 0.8;
+        float dyaw = overhead ? 0f : Math.abs(net.minecraft.util.math.MathHelper.wrapDegrees(yaw - bot.getYaw()));
+        float dp = Math.abs(pitch - bot.getPitch());
+        return (int) Math.ceil(Math.max(dyaw / speed, dp / (speed * 0.6f)));
+    }
+
+    private static boolean hasApple(ServerPlayerEntity bot) {
+        net.minecraft.item.ItemStack st = bot.getInventory().getStack(GAPPLE - 1);
+        return st.isOf(Items.GOLDEN_APPLE) || st.isOf(Items.ENCHANTED_GOLDEN_APPLE);
+    }
+
+    /** Golden apple: back away from the fight, take the apple out, eat it (1.6 s) while still moving away, then back to the weapon. */
+    private static void eatApple(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerPlayerEntity target, double dist) {
+        b.appleCd = 220;
+        act(s, b, "stop");
+        b.moving = false;
+        b.strafe = "";
+        act(s, b, "unsprint");
+        act(s, b, "move backward");
+        b.lookGoal = new Vec3d(target.getX(), target.getEyeY(), target.getZ());
+        b.lookSpeed = 24f;
+        step(b, dist < 5 ? 5 + RANDOM.nextInt(4) : react(), () -> act(s, b, "hotbar " + GAPPLE));
+        step(b, 2 + RANDOM.nextInt(3), () -> act(s, b, "use continuous"));
+        step(b, 33, () -> { act(s, b, "stop"); b.moving = false; });
+        step(b, react(), () -> act(s, b, "hotbar " + WEAPON));
+    }
+
+    /** Wind charge launch: flick the head down, take it out, right click and jump on the same tick (the real technique). */
+    private static void windLaunch(MinecraftServer s, Bot b, ServerPlayerEntity bot) {
+        hotbar(s, b, WIND, "minecraft:wind_charge 16"); // never runs out
+        Vec3d down = new Vec3d(bot.getX(), bot.getY() - 2, bot.getZ());
+        b.lookGoal = down; b.lookSpeed = 60f;
+        step(b, react(), () -> act(s, b, "hotbar " + WIND));
+        step(b, turnTicks(bot, down, 60f) + 1, () -> { act(s, b, "use once"); act(s, b, "jump once"); });
+        step(b, 4, () -> act(s, b, "hotbar " + WEAPON));
+    }
+
+    /** Mending: every experience bottle repairs a good part of every damaged armour piece. */
+    private static void mendStep(ServerPlayerEntity p, int amount) {
+        for (net.minecraft.entity.EquipmentSlot sl : ARMOR) {
+            net.minecraft.item.ItemStack st = p.getEquippedStack(sl);
+            if (st.isEmpty() || !st.isDamageable() || st.isOf(Items.ELYTRA) || st.getDamage() == 0) continue;
+            st.setDamage(Math.max(0, st.getDamage() - amount));
+        }
     }
 
     // ---------- human-like looking and moving ----------
@@ -1266,7 +1352,7 @@ public final class BotManager {
 
     private static void think(MinecraftServer s, Bot b, ServerPlayerEntity bot) {
         b.cartCd--; b.flyCd--; b.invisCd--;
-        b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--; b.ownerPotCd--; b.turtleCd--; b.mendCd--; b.selfPotCd--; b.chorusCd--; b.dodgeCd--; b.helpCd--; b.buildCd--; b.mineCd--;
+        b.attackCd--; b.appleCd--; b.pearlCd--; b.windCd--; b.healCd--; b.webCd--; b.ownerPotCd--; b.turtleCd--; b.mendCd--; b.selfPotCd--; b.chorusCd--; b.dodgeCd--; b.helpCd--; b.buildCd--; b.mineCd--; b.trapCd--;
         // after an attribute swap, go back to the sword
         if (b.swapBack > 0 && --b.swapBack == 0 && b.busy <= 0) act(s, b, "hotbar " + WEAPON);
         // sprint reset (w-tap) finishes here
@@ -1276,6 +1362,10 @@ public final class BotManager {
         if (b.type != Type.NAKED && b.mode != Mode.SHIELD && b.totems > 0 && bot.getOffHandStack().isEmpty()) {
             if (++b.totemDelay >= 10) { offhand(s, b, "totem_of_undying"); b.totems--; b.totemDelay = 0; }
         }
+
+        if (b.jumpIn > 0 && --b.jumpIn == 0 && bot.isOnGround()) act(s, b, "jump once");
+        if (runScript(b, bot)) return;
+        if (buildTick(b, bot, (ServerWorld) bot.getEntityWorld())) return;
 
         if (b.busy > 0) {
             b.guarding = false;
@@ -1300,7 +1390,7 @@ public final class BotManager {
         boolean hit = now < b.lastHealth;
         b.lastHealth = now;
         boolean good = b.type == Type.MAFIA || b.type == Type.HARD || b.type == Type.SLAYER || b.type == Type.NULL || b.type == Type.STACKED;
-        if (hit && b.mode == Mode.ATTACK && bot.isOnGround() && RANDOM.nextInt(10) < (good ? 8 : 3)) act(s, b, "jump once");
+        if (hit && b.mode == Mode.ATTACK && bot.isOnGround() && RANDOM.nextInt(10) < (good ? 8 : 3)) b.jumpIn = 1 + RANDOM.nextInt(3);
         // walked into a block: jump over it
         else if (b.moving && bot.horizontalCollision && bot.isOnGround()) act(s, b, "jump once");
 
@@ -1315,13 +1405,19 @@ public final class BotManager {
 
         // stuck in a cobweb: pour water on it, pick the water back up shortly after
         if (b.type != Type.NAKED && b.type != Type.MAFIA && b.water == null && w.getBlockState(bot.getBlockPos()).isOf(Blocks.COBWEB)) {
-            act(s, b, "hotbar " + WATER);
-            act(s, b, "look down");
-            b.water = bot.getBlockPos().toImmutable();
-            b.waterWorld = w;
-            b.waterTicks = 20;
-            w.setBlockState(b.water, Blocks.WATER.getDefaultState());
-            b.busy = 10;
+            BlockPos at = bot.getBlockPos().toImmutable();
+            act(s, b, "stop");
+            b.moving = false;
+            Vec3d down = new Vec3d(bot.getX(), bot.getY() - 2, bot.getZ());
+            b.lookGoal = down; b.lookSpeed = 50f;
+            step(b, react(), () -> act(s, b, "hotbar " + WATER));
+            step(b, turnTicks(bot, down, 50f) + 2, () -> {
+                if (!w.getBlockState(at).isOf(Blocks.COBWEB)) return;
+                b.water = at; b.waterWorld = w; b.waterTicks = 20;
+                w.setBlockState(at, Blocks.WATER.getDefaultState());
+                bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+            });
+            step(b, 4, () -> act(s, b, "hotbar " + WEAPON));
             return;
         }
 
@@ -1391,13 +1487,14 @@ public final class BotManager {
         }
         if (target == null) {
             if (b.flyTicks > 0) endFlight(s, b);
-            b.cover = 0; b.fort = false; b.opening = false;
+            b.cover = 0; b.fort = false; b.opening = false; b.trap = 0; b.queue.clear(); b.lastTarget = null;
             if (b.type == Type.NULL && mineBuilt(s, b, bot, w, false)) return; // the fight is over: mine the End Stone again
             idle(s, b, bot, w, owner); // nothing to do: stroll around (a Null walks around its owner)
             return;
         }
         if (b.walking) { b.walking = false; b.wanderTo = null; act(s, b, "sprint"); } // back to running
         double dist = Math.sqrt(best);
+        if (!target.getUuid().equals(b.lastTarget)) { b.lastTarget = target.getUuid(); b.reactWait = 3 + RANDOM.nextInt(5); } // takes a moment to lock on
         float health = bot.getHealth();
         boolean skilled = b.type == Type.MAFIA || b.type == Type.HARD || b.type == Type.SLAYER || b.type == Type.NULL || b.type == Type.STACKED;
         double hd = Math.hypot(target.getX() - bot.getX(), target.getZ() - bot.getZ()); // distance on the ground plane
@@ -1424,21 +1521,14 @@ public final class BotManager {
             boolean needHeal = health <= 10;                                   // blast away to heal
             boolean cannotReach = target.getY() > bot.getY() + 2.5 && (bot.horizontalCollision || dist < 5); // target is up, no way there
             if (needHeal || cannotReach) {
-                use(s, b, WIND, "look down", 4);
-                act(s, b, "jump once");
+                windLaunch(s, b, bot);
                 b.windCd = needHeal ? 200 : 100;
                 return;
             }
         }
 
-        if (b.type == Type.MAFIA && b.rank >= 4 && health <= 12 && b.appleCd <= 0) {
-            act(s, b, "stop");
-            act(s, b, "hotbar " + GAPPLE);
-            act(s, b, "use continuous");
-            act(s, b, "move backward");
-            b.moving = false;
-            b.strafe = "";
-            b.busy = 34;
+        if (b.type == Type.MAFIA && b.rank >= 4 && health <= 12 && b.appleCd <= 0 && hasApple(bot)) {
+            eatApple(s, b, bot, target, dist);
             b.appleCd = 600;
             return;
         }
@@ -1482,6 +1572,7 @@ public final class BotManager {
         boolean kit = b.type != Type.NAKED;
         b.blockSeen = target.isBlocking() ? b.blockSeen + 1 : 0;
         if (dist > reach) return;
+        if (b.reactWait > 0) { b.reactWait--; return; }
 
         // Null: hold the shield up between swings, drop it just before the next attack
         if (b.type == Type.NULL) {
@@ -1558,7 +1649,7 @@ public final class BotManager {
             act(s, b, "stop");
             b.guarding = false; b.airGuard = false; b.moving = false; b.strafe = "";
         }
-        b.lock = null; b.critWait = 0; b.stun = 0; b.dodgeTicks = 0; b.cover = 0; b.fort = false; b.opening = false;
+        b.lock = null; b.critWait = 0; b.stun = 0; b.dodgeTicks = 0; b.cover = 0; b.fort = false; b.opening = false; b.trap = 0; b.queue.clear();
         b.calmDown = 0;
         if (b.type == Type.NULL && mineBuilt(s, b, bot, w, false)) return;
         idle(s, b, bot, w, s.getPlayerManager().getPlayer(b.owner));
@@ -1568,22 +1659,83 @@ public final class BotManager {
 
     private static final int MAX_BUILT = 36;
 
-    private static boolean placeEnd(ServerWorld w, Bot b, BlockPos pos) {
-        if (b.built.size() >= MAX_BUILT || w.isOutOfHeightLimit(pos)) return false;
+    /** Obsidian or End Stone: what this bot built (and has to mine / remove again). */
+    private static boolean isBuilt(ServerWorld w, BlockPos q) {
+        BlockState st = w.getBlockState(q);
+        return st.isOf(Blocks.END_STONE) || st.isOf(Blocks.OBSIDIAN);
+    }
+
+    /** Puts a block on this bot's to-do list: it places them one at a time, looking at each one first. */
+    private static boolean queueBlock(ServerWorld w, Bot b, BlockPos pos, boolean obsidian) {
+        if (b.built.size() + b.queue.size() >= MAX_BUILT || w.isOutOfHeightLimit(pos)) return false;
         if (!w.getBlockState(pos).isAir() || !w.getFluidState(pos).isEmpty() || w.getBlockEntity(pos) != null) return false;
+        b.queue.add(new Place(pos.toImmutable(), obsidian));
+        b.builtWorld = w;
+        return true;
+    }
+
+    /** Places one block like a player: it must be free, nobody inside it, and there must be something to place it against. */
+    private static boolean placeBlock(ServerWorld w, Bot b, Place p) {
+        BlockPos pos = p.pos();
+        if (w.isOutOfHeightLimit(pos) || !w.getBlockState(pos).isAir() || !w.getFluidState(pos).isEmpty()) return false;
         if (!w.getOtherEntities(null, new net.minecraft.util.math.Box(pos), e -> !e.isSpectator()).isEmpty()) return false; // somebody stands there
-        w.setBlockState(pos, Blocks.END_STONE.getDefaultState());
+        boolean supported = false;
+        for (Direction d : Direction.values()) {
+            BlockPos n = pos.offset(d);
+            if (w.getBlockState(n).isSolidBlock(w, n)) { supported = true; break; }
+        }
+        if (!supported) return false;
+        w.setBlockState(pos, (p.obsidian() ? Blocks.OBSIDIAN : Blocks.END_STONE).getDefaultState());
         b.built.add(pos.toImmutable());
         b.builtWorld = w;
         w.playSound(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
-            net.minecraft.sound.SoundEvents.BLOCK_STONE_PLACE, net.minecraft.sound.SoundCategory.BLOCKS, 1f, 0.8f);
+            net.minecraft.sound.SoundEvents.BLOCK_STONE_PLACE, net.minecraft.sound.SoundCategory.BLOCKS, 1f, p.obsidian() ? 0.7f : 0.8f);
+        return true;
+    }
+
+    /** One step of building: turn to the next block, wait a few ticks, place it with a swing. True while there is something left to place. */
+    private static boolean buildTick(Bot b, ServerPlayerEntity bot, ServerWorld w) {
+        Place p = b.queue.peek();
+        if (p == null) return false;
+        if (b.builtWorld != w) { b.queue.clear(); return false; }
+        Vec3d c = Vec3d.ofCenter(p.pos());
+        smoothLook(bot, c, 32f);
+        if (b.placeWait > 0) { b.placeWait--; return true; }
+        if (turnTicks(bot, c, 32f) > 1 && b.lookTries++ < 10) return true;
+        b.lookTries = 0;
+        b.queue.poll();
+        if (bot.getEyePos().squaredDistanceTo(c) <= 5.2 * 5.2 && placeBlock(w, b, p)) bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+        b.placeWait = 2 + RANDOM.nextInt(3);
+        return true;
+    }
+
+    /**
+     * Obsidian trap: a target that stands still close by gets walled in (4 sides, 2 high, roof), block by block like a player
+     * would, so a target that moves away in time escapes. The Null waits outside, then opens one wall block and fights on.
+     * The trap is never permanent: it is opened after a few seconds and goes away with the Null.
+     */
+    private static boolean trapTarget(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w, ServerPlayerEntity target, double dist, float health) {
+        if (b.trapCd > 0 || b.trap > 0 || !b.queue.isEmpty() || health <= 10 || dist < 2.2 || dist > 4.2) return false;
+        if (!target.isOnGround() || target.isCreative() || target.isSpectator() || RANDOM.nextInt(50) != 0) return false;
+        BlockPos feet = target.getBlockPos();
+        if (!w.getBlockState(feet).isAir() || !w.getBlockState(feet.up()).isAir() || w.getBlockState(feet.down()).isAir() || !w.getFluidState(feet).isEmpty()) return false;
+        int n = 0;
+        for (int h = 0; h <= 1; h++)
+            for (Direction d : Direction.Type.HORIZONTAL)
+                if (queueBlock(w, b, feet.up(h).offset(d), true)) n++;
+        if (queueBlock(w, b, feet.up(2), true)) n++;
+        if (n < 5) { b.queue.clear(); b.trapCd = 200; return false; }
+        b.trap = 160 + RANDOM.nextInt(60);
+        b.trapCd = 1200;
+        act(s, b, "stop"); b.moving = false; b.strafe = "";
         return true;
     }
 
     /**
      * A Null builds with End Stone. At 5 hearts or less it walls itself in (4 sides, 2 high, roof) and heals; while a target is
-     * 5 to 16 blocks away it sometimes puts a 3 wide, 2 high wall in front of itself and waits behind it for a moment.
-     * Afterwards it opens the cover again (only what it can reach) and keeps fighting. Returns true if it used this tick.
+     * 5 to 16 blocks away it sometimes puts a 3 wide, 2 high wall in front of itself and waits behind it for a moment. Up close
+     * it can trap the target in obsidian. Blocks go down one at a time. Afterwards it opens the cover again (only what it can
+     * reach) and keeps fighting. Returns true if it used this tick.
      */
     private static boolean buildCover(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w, ServerPlayerEntity target, double dist, float health) {
         if (!b.built.isEmpty() && b.builtWorld != w) dropBuilt(b);
@@ -1594,6 +1746,14 @@ public final class BotManager {
             smoothLook(bot, new Vec3d(target.getX(), target.getEyeY(), target.getZ()), 20f);
             if (b.cover == 0 || b.fort && health >= 16) { b.cover = 0; b.opening = true; }
             else { useSupplies(s, b, bot, w, target, dist, health); return true; }
+        }
+        if (b.trap > 0) { // waiting outside the obsidian cage
+            b.trap--;
+            chase(s, b, false);
+            b.strafe = "";
+            smoothLook(bot, new Vec3d(target.getX(), target.getEyeY(), target.getZ()), 20f);
+            if (b.trap > 0 && dist <= 7) { useSupplies(s, b, bot, w, target, dist, health); return true; }
+            b.trap = 0; b.opening = true; b.openMax = 1; // open one block, then the fight goes on
         }
         if (b.opening) { // open the cover up again
             if (mineBuilt(s, b, bot, w, true)) return true;
@@ -1606,13 +1766,11 @@ public final class BotManager {
             int n = 0;
             for (int h = 0; h <= 1; h++)
                 for (Direction d : Direction.Type.HORIZONTAL)
-                    if (placeEnd(w, b, feet.up(h).offset(d))) n++;
-            if (placeEnd(w, b, feet.up(2))) n++;
+                    if (queueBlock(w, b, feet.up(h).offset(d), false)) n++;
+            if (queueBlock(w, b, feet.up(2), false)) n++;
             if (n > 0) {
                 b.fort = true; b.cover = 160; b.buildCd = 60;
                 act(s, b, "stop"); b.moving = false; b.strafe = "";
-                bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
-                b.busy = 6;
                 return true;
             }
         }
@@ -1622,28 +1780,26 @@ public final class BotManager {
             if (w.getBlockState(c.down()).isAir()) return false; // no floating walls
             Direction side = dir.rotateYClockwise();
             int n = 0;
-            for (int i = -1; i <= 1; i++) for (int h = 0; h <= 1; h++) if (placeEnd(w, b, c.offset(side, i).up(h))) n++;
+            for (int i = -1; i <= 1; i++) for (int h = 0; h <= 1; h++) if (queueBlock(w, b, c.offset(side, i).up(h), false)) n++;
             if (n > 0) {
                 b.cover = 50 + RANDOM.nextInt(40); b.buildCd = 140;
                 act(s, b, "stop"); b.moving = false; b.strafe = "";
-                bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
-                b.busy = 5;
                 return true;
             }
         }
-        return false;
+        return trapTarget(s, b, bot, w, target, dist, health);
     }
 
     /**
-     * Mines the End Stone this bot placed: walks to the nearest block, looks at it and breaks it, one block every few ticks.
-     * {@code reachOnly}: only what is within reach, without walking (used to open a wall in the middle of a fight).
-     * Returns true while it is busy with that.
+     * Mines the blocks this bot placed: walks to the nearest one, looks at it and breaks it (obsidian takes longer), one block
+     * at a time. {@code reachOnly}: only what is within reach, without walking (used to open a wall in the middle of a fight;
+     * {@code openMax} limits how many it opens). Returns true while it is busy with that.
      */
     private static boolean mineBuilt(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w, boolean reachOnly) {
         if (b.built.isEmpty()) return false;
         if (b.builtWorld != w) { dropBuilt(b); return false; }
         if (!reachOnly && b.calmDown > 0) { b.calmDown--; return false; } // a short moment after the fight
-        b.built.removeIf(q -> !w.getBlockState(q).isOf(Blocks.END_STONE));
+        b.built.removeIf(q -> !isBuilt(w, q));
         if (b.built.isEmpty()) return false;
         Vec3d eye = bot.getEyePos();
         BlockPos near = null;
@@ -1661,23 +1817,31 @@ public final class BotManager {
             return true;
         }
         chase(s, b, false);
-        smoothLook(bot, Vec3d.ofCenter(near), 35f);
+        Vec3d c = Vec3d.ofCenter(near);
+        smoothLook(bot, c, 35f);
         if (b.mineCd > 0) return true;
+        if (turnTicks(bot, c, 35f) > 1) return true;
+        if (!near.equals(b.mineTarget)) { b.mineTarget = near; b.mineProg = 0; }
+        boolean obs = w.getBlockState(near).isOf(Blocks.OBSIDIAN);
+        if (b.mineProg % 4 == 0) bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+        if (++b.mineProg < (obs ? 14 : 5)) return true; // breaking takes time
+        b.mineProg = 0; b.mineTarget = null;
         w.breakBlock(near, false); // vanilla break effect and sound, nothing drops
-        bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
         b.built.remove(near);
-        b.mineCd = 3 + RANDOM.nextInt(3);
+        b.mineCd = 1 + RANDOM.nextInt(3);
+        if (reachOnly && b.openMax > 0 && --b.openMax == 0) { b.opening = false; b.fort = false; b.buildCd = 100; }
         return true;
     }
 
-    /** The bot is gone (died, cleared, server stopping): its End Stone goes with it. */
+    /** The bot is gone (died, cleared, server stopping): its blocks (End Stone, obsidian trap) go with it. */
     private static void dropBuilt(Bot b) {
         if (b.builtWorld != null)
             for (BlockPos q : b.built)
-                if (b.builtWorld.getBlockState(q).isOf(Blocks.END_STONE)) b.builtWorld.setBlockState(q, Blocks.AIR.getDefaultState());
+                if (isBuilt(b.builtWorld, q)) b.builtWorld.setBlockState(q, Blocks.AIR.getDefaultState());
         b.built.clear();
+        b.queue.clear();
         b.builtWorld = null;
-        b.cover = 0; b.fort = false; b.opening = false;
+        b.cover = 0; b.fort = false; b.opening = false; b.trap = 0; b.openMax = 0; b.mineProg = 0; b.mineTarget = null;
     }
 
     // ---------- the herald as a companion ----------
@@ -2266,27 +2430,20 @@ public final class BotManager {
     private static boolean useSupplies(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w,
                                        ServerPlayerEntity target, double dist, float health) {
         if (health <= 8 && b.windCd <= 0 && bot.isOnGround() && dist < 6) {
-            use(s, b, WIND, "look down", 4);
-            act(s, b, "jump once");
+            windLaunch(s, b, bot);
             b.windCd = 160;
             return true;
         }
-        if (health <= 14 && b.appleCd <= 0) {
-            // eat while backing away
-            act(s, b, "stop");
-            act(s, b, "hotbar " + GAPPLE);
-            act(s, b, "use continuous");
-            act(s, b, "move backward");
-            b.moving = false;
-            b.busy = 34;
-            b.appleCd = 220;
+        if (health <= 14 && b.appleCd <= 0 && hasApple(bot)) { // golden apple: back off, eat, go back to the weapon
+            eatApple(s, b, bot, target, dist);
             return true;
         }
         if (dist > 14 && health > 8 && b.pearlCd <= 0 && !airborne(target)) { // never pearl at someone who is in the air
-            bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, new Vec3d(target.getX(), target.getEyeY() + dist * 0.2, target.getZ()));
-            act(s, b, "hotbar " + PEARL);
-            act(s, b, "use once");
-            b.busy = 4;
+            Vec3d aim = new Vec3d(target.getX(), target.getEyeY() + dist * 0.2, target.getZ());
+            b.lookGoal = aim; b.lookSpeed = 36f;
+            step(b, react(), () -> act(s, b, "hotbar " + PEARL));
+            step(b, turnTicks(bot, aim, 36f) + 1, () -> act(s, b, "use once"));
+            step(b, 3, () -> act(s, b, "hotbar " + WEAPON));
             b.pearlCd = 200;
             return true;
         }
@@ -2294,7 +2451,7 @@ public final class BotManager {
         if (b.carts > 0 && b.cartCd <= 0 && dist < 5 && health > 10 && target.isOnGround()) {
             BlockPos feet = target.getBlockPos();
             if (w.getBlockState(feet).isAir() && !w.getBlockState(feet.down()).isAir()) {
-                look(bot, target);
+                smoothLook(bot, new Vec3d(target.getX(), target.getEyeY(), target.getZ()), 40f);
                 hotbar(s, b, HEAL, "minecraft:tnt_minecart");
                 act(s, b, "stop");
                 act(s, b, "hotbar " + HEAL);
@@ -2315,7 +2472,7 @@ public final class BotManager {
             BlockPos feet = target.getBlockPos();
             // only on the ground: never a web floating in mid-air
             if (target.isOnGround() && w.getBlockState(feet).isAir() && !w.getBlockState(feet.down()).isAir()) {
-                look(bot, target);
+                smoothLook(bot, new Vec3d(target.getX(), target.getEyeY(), target.getZ()), 40f);
                 act(s, b, "stop");
                 b.moving = false;
                 b.strafe = "";
@@ -2329,12 +2486,7 @@ public final class BotManager {
         }
         if (canMace(b) && b.windCd <= 0 && bot.isOnGround() && dist < (b.type == Type.MACE ? 6 : 4)) {
             // launch up; the mace swap happens on the way down
-            hotbar(s, b, WIND, "minecraft:wind_charge 16"); // never runs out
-            act(s, b, "hotbar " + WIND);
-            act(s, b, "look down");
-            act(s, b, "use once");
-            act(s, b, "jump once");
-            b.busy = 4;
+            windLaunch(s, b, bot);
             b.windCd = b.type == Type.MACE ? 70 : 220;
             return true;
         }
