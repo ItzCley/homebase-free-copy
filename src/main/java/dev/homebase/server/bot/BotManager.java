@@ -2221,9 +2221,9 @@ public final class BotManager {
             later(20 + RANDOM.nextInt(20), () -> {
                 ServerPlayerEntity again = s.getPlayerManager().getPlayer(hh.name);
                 if (again == null) return;
-                if (h.restock) return;
-                if (h.restockCd > 0) { chat(s, again, "Give me a moment, I just restocked you."); return; }
-                h.restock = true; h.restockWait = 0; h.chatLook = 0;
+                if (hh.restock) return;
+                if (hh.restockCd > 0) { chat(s, again, "Give me a moment, I just restocked you."); return; }
+                hh.restock = true; hh.restockWait = 0; hh.chatLook = 0;
                 chat(s, again, "On my way.");
             });
             return;
@@ -2236,8 +2236,8 @@ public final class BotManager {
             ServerPlayerEntity again = s.getPlayerManager().getPlayer(hh.name);
             if (again == null) return;
             chat(s, again, reply);
-            h.chatLook = 80;
-            h.chatCd = 1200 + RANDOM.nextInt(1800);
+            hh.chatLook = 80;
+            hh.chatCd = 1200 + RANDOM.nextInt(1800);
         });
     }
 
