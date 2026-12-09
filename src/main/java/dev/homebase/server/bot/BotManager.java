@@ -93,7 +93,7 @@ public final class BotManager {
         int cannon, cannonCd; Vec3d cannonAt; // commander's wither cannon
         int bridgeCd; // bridging over gaps
         // the herald after the horn stays as a companion: flies around the owner, watches fights, chats
-        boolean companion, hornPending, restock; int restockCd, restockWait; Vec3d hornAt, hornDir; int cState, cTick, cFlyCd = 300, chatCd = 1200, chatLook; double cDir = 1;
+        boolean companion, hornPending, restock; int restockCd, restockWait; Vec3d hornAt, hornDir; int cState, cTick, cFlyCd = 300, chatCd = 1200, chatLook, cTries; boolean cGoto; double cDir = 1;
         Bot(String name, String owner, Type type) {
             this.name = name; this.owner = owner; this.type = type;
             this.totems = switch (type) { case NAKED -> 0; case STACKED -> 6; case HARD, SLAYER -> 3; case NULL, MAFIA -> 0; default -> 2; };
@@ -353,6 +353,12 @@ public final class BotManager {
         boolean was = FORMATION.contains(key) && FORM_BOX.getOrDefault(key, true) == box;
         boolean on = !was;
         if (on) { FORMATION.add(key); FORM_BOX.put(key, box); } else FORMATION.remove(key);
+        assignFormation(s, key, on, box);
+        return on;
+    }
+
+    /** Spreads the owner's Nulls (not the herald) evenly along the box / ring; also called when a new Null arrives mid-formation. */
+    private static void assignFormation(MinecraftServer s, String key, boolean on, boolean box) {
         List<Bot> mine = new ArrayList<>();
         for (Bot b : BOTS.values()) if (b.type == Type.NULL && !b.herald && b.owner.equals(key)) mine.add(b);
         int n = mine.size();
@@ -364,7 +370,6 @@ public final class BotManager {
             b.formAngle = box ? i / (double) n : i * (2 * Math.PI / n);
             if (!on && b.joined) { act(s, b, "stop"); b.guarding = false; b.moving = false; b.wanderTo = null; }
         }
-        return on;
     }
 
     /** A spot on the sides of a square (half = half the side length), u = 0..1 once around. */
@@ -477,6 +482,7 @@ public final class BotManager {
         }
         BOTS.put(b.name, b);
         summon(s, w, at, b.name);
+        if (t == Type.NULL && FORMATION.contains(owner)) assignFormation(s, owner, true, FORM_BOX.getOrDefault(owner, true));
         return b;
     }
 
@@ -1003,7 +1009,7 @@ public final class BotManager {
 
     /**
      * A gap ahead (3+ blocks of nothing below the next step): the Null stops at the edge, looks at the side of the block it
-     * stands on, places a block with a short delay, then walks onto it, one block at a time like a player bridging. With no
+     * stands on, places a block with a short delay, then walks onto it while holding shift, one block at a time like a player shift-bridging. With no
      * blocks left it does not walk off the edge. Returns true when it started a step.
      */
     private static boolean bridgeCheck(MinecraftServer s, Bot b, ServerPlayerEntity bot, ServerWorld w) {
@@ -1023,6 +1029,7 @@ public final class BotManager {
         act(s, b, "stop");
         b.moving = false; b.strafe = "";
         if (!bot.getInventory().getStack(WEB - 1).isOf(item)) { b.bridgeCd = 40; return true; } // out of blocks: stays on the edge
+        act(s, b, "sneak"); // shift-bridging: it holds shift the whole time, so it cannot slip off the edge
         Vec3d edge = Vec3d.ofCenter(feet.down()).add(face.getOffsetX() * 0.5, 0.3, face.getOffsetZ() * 0.5);
         b.lookGoal = edge; b.lookSpeed = 25f;
         step(b, react() + turnTicks(bot, edge, 25f), () -> {
@@ -1031,8 +1038,8 @@ public final class BotManager {
                 bot.swingHand(net.minecraft.util.Hand.MAIN_HAND);
             } else b.bridgeCd = 40;
         });
-        step(b, 3 + RANDOM.nextInt(3), () -> { act(s, b, "unsprint"); act(s, b, "move forward"); });
-        step(b, 6 + RANDOM.nextInt(3), () -> act(s, b, "stop"));
+        step(b, 3 + RANDOM.nextInt(3), () -> { act(s, b, "sneak"); act(s, b, "move forward"); }); // sneaking is slow: about 15 ticks per block
+        step(b, 14 + RANDOM.nextInt(3), () -> act(s, b, "stop")); // "stop" lets go of shift again
         return true;
     }
 
@@ -1435,7 +1442,7 @@ public final class BotManager {
             offhand(s, b, "totem_of_undying"); // commanders fight with totems (the other Nulls only have shields)
             b.totems = 12;
             stash(s, b);
-            act(s, b, "hotbar " + HORN); // horn ready in hand for the summoning blow; equip() switches him to WEAPON once he lands as a companion
+            act(s, b, "hotbar " + WEAPON); // sword in hand; the horn only comes out for the blow itself
             return;
         }
         if (b.type == Type.MAFIA) {
@@ -1609,6 +1616,7 @@ public final class BotManager {
                 if (b.joined || b.age > 600) { removeWater(b); dropBuilt(b); DIED.remove(b.name); it.remove(); }
                 continue;
             }
+            if (p instanceof BotPlayer ebp) ebp.edgeSafe = b.flyTicks <= 0 && b.cState == 0; // elytra take-offs may leave a ledge on purpose
             if (!b.joined) {
                 b.joined = true;
                 if (b.stepOut > 0 && b.forward != null) { // come out of the portal facing away from it
@@ -1652,6 +1660,7 @@ public final class BotManager {
                         Vec3d f = b.forward;
                         String owner = b.owner;
                         later(40, () -> nullsArrive(w, here, f, owner));
+                        later(41, () -> { Bot again = BOTS.get(b.name); if (again != null) act(s, again, "hotbar " + WEAPON); }); // horn down, sword back up
                         b.leaveWait = 110; // the Nulls are out after about 90 ticks, then he goes back into the portal
                     }
                 } else if (b.hunting) { // ordered to kill someone: he fights for real instead of just watching
@@ -1770,6 +1779,12 @@ public final class BotManager {
         ServerPlayerEntity owner = s.getPlayerManager().getPlayer(b.owner);
         boolean guard = b.type == Type.NULL && owner != null && owner.getEntityWorld() == w && owner.isAlive() && NullTotem.has(owner);
         ServerPlayerEntity attacker = attackerOf(b, bot, w); // whoever hit this bot in the last 5 seconds
+        // J: hold the box / ring until somebody actually hits this Null or its owner (then it fights, and returns afterwards)
+        if (b.type == Type.NULL && b.formation && !b.hunting && attacker == null && owner != null
+                && owner.getEntityWorld() == w && owner.isAlive() && attackerOf(b, owner, w) == null) {
+            idle(s, b, bot, w, owner);
+            return;
+        }
         if (b.hunting) {
             // the commander ("_________") ordered this Null (or the commander himself) to go after someone specific;
             // this overrides the usual nearest-enemy search until that target is dead, gone, or the order is called off
@@ -2484,7 +2499,14 @@ public final class BotManager {
         boolean ownerHere = owner != null && owner.isAlive() && owner.getEntityWorld() == w;
         if (b.cState != 0) { companionFly(s, b, bot, owner, ownerHere); return; }
         if (owner == null || !owner.isAlive()) { chase(s, b, false); idleLook(bot, b); return; }
-        if (!ownerHere || bot.squaredDistanceTo(owner) > 48 * 48) { // too far (or in another dimension): catch up
+        if (ownerHere && bot.squaredDistanceTo(owner) < 30 * 30) b.cTries = 0;
+        if (ownerHere && bot.squaredDistanceTo(owner) > 48 * 48 && bot.squaredDistanceTo(owner) < 500 * 500 && b.cTries < 2
+                && !bot.isTouchingWater() && !b.restock) { // too far: he flies to you with the elytra, sword in hand
+            b.cTries++; b.cGoto = true;
+            startCompanionFlight(s, b);
+            return;
+        }
+        if (!ownerHere || bot.squaredDistanceTo(owner) > 48 * 48) { // another dimension, or the flight failed twice: catch up
             ServerWorld ow = (ServerWorld) owner.getEntityWorld();
             Vec3d spot = groundSpot(ow, owner.getX() + 2, owner.getY(), owner.getZ() + 2);
             if (spot == null) spot = new Vec3d(owner.getX(), owner.getY(), owner.getZ());
@@ -2584,7 +2606,7 @@ public final class BotManager {
     }
 
     private static void endCompanionFlight(MinecraftServer s, Bot b) {
-        b.cState = 0; b.cTick = 0;
+        b.cState = 0; b.cTick = 0; b.cGoto = false;
         heraldChest(s, b); // the elytra comes off, the chestplate goes back on
         act(s, b, "stop");
         act(s, b, "hotbar " + WEAPON);
@@ -2614,6 +2636,14 @@ public final class BotManager {
         Vec3d focus = ownerHere ? battleFocus(s, owner, w) : null;
         Vec3d c = focus != null ? focus : ownerHere ? new Vec3d(owner.getX(), owner.getY(), owner.getZ()) : new Vec3d(bot.getX(), bot.getY() - 20, bot.getZ());
         Vec3d eye = bot.getEyePos();
+        if (b.cState == 2 && b.cGoto && ownerHere) { // fly to the owner: climb, cruise high, then glide down and land beside him
+            double hd = Math.hypot(owner.getX() - eye.x, owner.getZ() - eye.z);
+            if (hd < 22 || b.cTick > 900) { b.cGoto = false; b.cState = 3; b.cTick = 0; return; }
+            double cruise = owner.getY() + (hd > 60 ? 30 : 14);
+            smoothLook(bot, new Vec3d(owner.getX(), cruise, owner.getZ()), 10f);
+            if (--b.rocketCd <= 0 && (bot.getVelocity().lengthSquared() < 0.8 || eye.y < cruise - 8)) { fireRocket(s, b); b.rocketCd = 20; }
+            return;
+        }
         if (b.cState == 2) { // circle
             double radius = focus != null ? 24 : 15, height = c.y + (focus != null ? 20 : 17);
             double a = Math.atan2(eye.z - c.z, eye.x - c.x) + 0.6 * b.cDir;
@@ -2678,6 +2708,7 @@ public final class BotManager {
     private static void fireRocket(MinecraftServer s, Bot b) {
         act(s, b, "hotbar " + ROCKET);
         act(s, b, "fire");
+        if (b.herald) later(3, () -> { Bot again = BOTS.get(b.name); if (again != null) act(s, again, "hotbar " + WEAPON); }); // the commander keeps his sword in hand
     }
 
     /**

@@ -1,6 +1,8 @@
 package dev.homebase.server.bot;
 
 import com.mojang.authlib.GameProfile;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.item.ItemStack;
@@ -9,6 +11,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ConnectedClientData;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Formatting;
@@ -16,6 +19,7 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.Uuids;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.GameMode;
@@ -42,6 +46,41 @@ public final class BotPlayer extends ServerPlayerEntity {
     private boolean died;
     /** Knockback is applied by the client in vanilla; a bot has none, so we keep it and apply it ourselves. */
     private Vec3d pendingKnockback;
+    /** Edge guard: a bot sneaks and stops at the edge of a drop of 4+ blocks, lava or the void. BotManager turns it off while flying. */
+    public volatile boolean edgeSafe = true;
+
+    /** True when the block column at (x, z) is no safe place to step: 4+ blocks of air below, lava, fire, magma, a cactus or the void. */
+    private boolean dangerousAt(ServerWorld w, double x, double z) {
+        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        int by = (int) Math.floor(getY() - 0.001); // the block we stand on
+        BlockPos.Mutable pos = new BlockPos.Mutable();
+        BlockState feet = w.getBlockState(pos.set(bx, by + 1, bz));
+        if (feet.getFluidState().isIn(FluidTags.LAVA) || feet.isOf(Blocks.FIRE) || feet.isOf(Blocks.SOUL_FIRE)) return true;
+        for (int dy = 0; dy <= 3; dy++) { // a drop of up to 3 blocks does no damage: that is just a step down
+            int y = by - dy;
+            if (y < w.getBottomY()) return true;
+            BlockState st = w.getBlockState(pos.set(bx, y, bz));
+            if (st.getFluidState().isIn(FluidTags.LAVA) || st.isOf(Blocks.MAGMA_BLOCK) || st.isOf(Blocks.CACTUS)
+                || st.isOf(Blocks.CAMPFIRE) || st.isOf(Blocks.SOUL_CAMPFIRE) || st.isOf(Blocks.FIRE) || st.isOf(Blocks.SOUL_FIRE)) return true;
+            if (st.getFluidState().isIn(FluidTags.WATER)) return false; // water breaks the fall
+            if (!st.getCollisionShape(w, pos).isEmpty()) return false;  // something to land on
+        }
+        return true;
+    }
+
+    /** 0 = free to walk, 1 = a dangerous drop is close ahead (sneak), 2 = right at the edge (do not step further). */
+    private int edgeState(ServerWorld w) {
+        if (!edgeSafe || (forward == 0 && strafe == 0) || !isOnGround() || isGliding() || hasVehicle()
+            || isTouchingWater() || isClimbing() || getAbilities().flying || isSpectator()) return 0;
+        double yaw = Math.toRadians(getYaw());
+        double dx = -Math.sin(yaw) * forward + Math.cos(yaw) * strafe;
+        double dz = Math.cos(yaw) * forward + Math.sin(yaw) * strafe;
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 1.0E-4) return 0;
+        dx /= len; dz /= len;
+        if (dangerousAt(w, getX() + dx * 0.45, getZ() + dz * 0.45)) return 2;
+        return dangerousAt(w, getX() + dx * (isSprinting() ? 1.2 : 0.8), getZ() + dz * (isSprinting() ? 1.2 : 0.8)) ? 1 : 0;
+    }
 
     private BotPlayer(MinecraftServer server, ServerWorld world, GameProfile profile) {
         super(server, world, profile, SyncedClientOptions.createDefault());
@@ -98,14 +137,16 @@ public final class BotPlayer extends ServerPlayerEntity {
                 setVelocity(pendingKnockback);
                 pendingKnockback = null;
             }
-            float v = sneak ? 0.3f : 1f;
-            forwardSpeed = forward * v;
-            sidewaysSpeed = strafe * v;
-            setSneaking(sneak);
-            setSprinting(sprint && !sneak);
-            setJumping(holdJump);
+            int edge = edgeState(world); // never walk or jump off a real drop: shift at the edge instead
+            boolean shift = sneak || edge > 0;
+            float v = shift ? 0.3f : 1f;
+            forwardSpeed = edge == 2 ? 0f : forward * v;
+            sidewaysSpeed = edge == 2 ? 0f : strafe * v;
+            setSneaking(shift);
+            setSprinting(sprint && !shift);
+            setJumping(holdJump && edge == 0);
             if (jumpOnce) {
-                if (isOnGround()) jump();
+                if (isOnGround() && edge == 0) jump();
                 jumpOnce = false;
             }
             if (holdUse && !isUsingItem()) useItem();

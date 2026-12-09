@@ -44,7 +44,7 @@ public final class NullTotem {
     private static final Map<UUID, Integer> CALM_USED = new HashMap<>();
     private static final Map<UUID, Integer> FORMATION_USED = new HashMap<>();
 
-    /** J keybind: toggles a defensive ring formation for the player's Nulls (not the herald). No totem needed. */
+    /** J keybind: toggles a defensive box formation for the player's Nulls (not the herald). No totem needed. */
     private static void formation(ServerPlayerEntity p) {
         MinecraftServer s = p.getEntityWorld().getServer();
         if (s == null || !HomebaseServer.CONFIG.isFeatureEnabled("unstable_smp")) return;
@@ -52,7 +52,7 @@ public final class NullTotem {
         if (last != null && s.getTicks() - last < 10) return;
         FORMATION_USED.put(p.getUuid(), s.getTicks());
         boolean on = BotManager.toggleFormation(s, p);
-        p.sendMessage(Text.literal(on ? "Your Nulls form a ring around you, shields up. Press J again to release them."
+        p.sendMessage(Text.literal(on ? "Your Nulls form a box around you, shields up. Press J again to release them."
             : "Your Nulls break formation."), true);
     }
 
